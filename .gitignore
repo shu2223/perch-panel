@@ -1,0 +1,19 @@
+/target/
+/.tools/
+/.scratch/
+.env
+.env.*
+!.env.example
+*.log
+*.key
+*.token
+*.local
+*.pem
+*.pfx
+*.p12
+
+# Local artwork and screenshots from the earlier interface
+/docs/docker.png
+/docs/overview.png
+/docs/phone.png
+/src/hills.svg

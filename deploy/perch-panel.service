@@ -1,0 +1,16 @@
+[Unit]
+Description=Perch host dashboard
+After=network.target
+
+[Service]
+Type=simple
+Environment=PERCH_TOKEN_FILE=%h/.config/perch-panel/token
+EnvironmentFile=-%h/.config/perch-panel/settings
+ExecStart=%h/.local/bin/perch-panel
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
