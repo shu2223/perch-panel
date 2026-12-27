@@ -293,3 +293,88 @@ pre{background:var(--input);color:var(--text);font:13px/1.7 Consolas,monospace;b
  .host h1{font-size:17px}.details{font-size:11px}
  .create{width:27px}.top{padding-inline:6px}
 }
+
+/* Kubernetes workspace */
+.tool.kube-link{width:auto;padding-inline:10px;gap:6px;font-weight:600}
+.kstudio{overflow-wrap:anywhere}
+.kstudio h2{font-size:19px}
+.kstudio .title{margin-top:0}
+.kstudio .hint{display:block}
+.kstudio .hint .icon{margin-right:8px}
+.k-head,.k-id,.k-switch,.k-scale,.k-links,.k-links a,.k-section h2{display:flex;align-items:center;gap:8px}
+.k-head{justify-content:space-between;gap:16px;flex-wrap:wrap}
+.k-id{gap:15px;min-width:0}
+.k-id h1{margin-bottom:4px}
+.k-mark{border-radius:12px;background:#3779fa1f;color:#71a1ff;width:50px;height:50px;display:grid;place-items:center;flex:none}
+.light .k-mark,.light .k-links a{color:#2357bf}
+.k-mark .icon{width:33px;height:33px;stroke-width:1.35}
+.k-switch label{margin:0 5px 0 0;color:var(--muted);font-weight:400;white-space:nowrap}
+.k-switch select,.k-switch input{min-width:0;width:190px;background:var(--input);color:var(--ink);border:1px solid var(--border);border-radius:9px;padding:7px 10px;font:inherit;height:40px}
+.k-section{margin-top:var(--gap);scroll-margin-top:15px}
+.k-section h2{gap:12px}
+.k-section h2 span{font-weight:400;font-size:14px;color:var(--muted);letter-spacing:0}
+.k-table{margin-top:16px}
+.k-row{display:grid;align-items:center;gap:18px;border-bottom:1px solid var(--line);padding:12px 0;color:var(--text)}
+.k-row b{color:var(--ink);font-weight:550}
+.k-row small{color:var(--muted);margin-left:5px}
+.k-row:last-child{border-bottom:0;padding-bottom:0}
+.k-keys{font-weight:400;color:var(--muted);font-size:13px;padding:0 0 9px;border-color:var(--border)}
+:where(#deployments) .k-row{grid-template-columns:1.2fr 1fr 2fr 152px 78px}
+:where(#pods) .k-row{grid-template-columns:2.2fr 1.35fr .7fr .7fr 1.15fr 1.45fr}
+:where(#services) .k-row{grid-template-columns:1.2fr 1fr 1.3fr 1.25fr 1.1fr}
+.k-row>div{min-width:0}
+.k-row .status{white-space:normal;gap:10px;padding-left:3px}
+.k-row .status i{flex:none;width:8px;height:8px}
+.k-row .status.caution{color:var(--warn)}
+.k-images span{display:block}
+.k-images span+span{font-size:12px;color:var(--muted)}
+.k-row .control,.k-scale input{min-height:34px;height:34px;padding:5px 11px;border-radius:8px;font-size:13px}
+.k-row .control{background:var(--surface)}
+.k-row .control:hover{background:var(--hover)}
+.k-row .control:disabled{opacity:.5;cursor:not-allowed}
+.k-scale input{width:72px}
+.k-links{flex-wrap:wrap;gap:5px 15px}
+.k-links a{gap:5px;color:#8ab1ff;min-width:0}
+.k-links .icon{width:15px;height:15px}
+.k-links a:hover{text-decoration:underline}
+@media(max-width:925px){
+ .kube-link span{display:none}
+ .tool.kube-link{width:38px;padding:0}
+ .k-row{gap:10px;font-size:13px}
+ :where(#pods) .k-row{grid-template-columns:1.7fr 1.2fr .75fr .75fr 1fr 1fr}
+ .k-row .status{font-size:13px}
+}
+@media(max-width:810px){
+ .tool.kube-link{width:33px}
+ .k-table{margin-top:11px}
+ .k-section .k-table .k-row{grid-template-columns:minmax(0,1fr);padding:17px 0;gap:9px}
+ .k-section .k-table .k-keys{display:none}
+ .k-section .k-row:nth-child(2){border-top:1px solid var(--border)}
+ .k-section .k-row:last-child{padding-bottom:0}
+ .k-row>div[data-label]{display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center}
+ .k-row>div[data-label]::before{content:attr(data-label);color:var(--muted)}
+ .k-row b{font-size:15px}
+ .k-row>div[data-label]>span+span{grid-column:2}
+ .k-section .k-row .k-images{align-items:start}
+ .k-switch{width:100%}
+ .k-switch select,.k-switch input{flex:1}
+ .k-switch .square{padding:0}
+}
+@media(max-width:455px){
+ .tool.kube-link{width:29px}
+ .k-switch label{font-size:12px;margin:0}
+ .k-switch{gap:5px}
+ .k-switch select,.k-switch input{padding-inline:5px;font-size:13px}
+ .k-id h1{font-size:21px}
+ .k-mark{width:42px;height:42px}
+ .k-row>div[data-label]{grid-template-columns:82px minmax(0,1fr)}
+ .top nav{gap:0}
+ .top .tool{width:29px}
+ .top .create{width:28px}
+}
+@media(max-width:370px){
+ .top .tool{width:26px}
+ .top .demo{padding-inline:3px}
+ .top .create{width:24px;margin-left:0}
+ .top{padding-inline:6px}
+}

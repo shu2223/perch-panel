@@ -1,0 +1,16 @@
+# Create this Role in the selected namespace. Bind it to a dedicated identity separately.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: perch-reader
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["list"]
+  # Omit this rule if the identity should not read container logs.
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]

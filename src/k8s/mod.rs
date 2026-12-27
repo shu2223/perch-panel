@@ -1,0 +1,447 @@
+//! Optional, single-context Kubernetes workspace. No cluster discovery on host requests.
+mod client;
+mod demo;
+mod view;
+
+use crate::{App, auth, ui};
+use axum::{
+    Form, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use k8s_openapi::api::{
+    apps::v1::Deployment,
+    core::v1::{Pod, Service},
+};
+use maud::{Html as Markup, html};
+use serde::Deserialize;
+use std::{
+    collections::VecDeque,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tokio::sync::OnceCell;
+
+const LIST_LIMIT: u32 = 200;
+const MAX_REPLICAS: i32 = 100;
+const PREVIEW_TTL: Duration = Duration::from_secs(300);
+const STALE: Error = Error(
+    StatusCode::CONFLICT,
+    "工作负载已更新或确认已过期。请刷新列表后重新预览。",
+);
+
+#[derive(Clone, Copy, Debug)]
+struct Error(StatusCode, &'static str);
+type Result<T> = std::result::Result<T, Error>;
+
+struct Listing<T> {
+    items: Vec<T>,
+    truncated: bool,
+}
+
+struct Overview {
+    namespaces: Result<Listing<String>>,
+    deployments: Result<Listing<Deployment>>,
+    pods: Result<Listing<Pod>>,
+    services: Result<Listing<Service>>,
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Scale(i32),
+    Restart,
+}
+
+// Only an opaque, one-use ticket crosses the browser on the second POST.
+// The namespace, workload, resource version and operation stay together.
+struct Preview {
+    ticket: String,
+    created: Instant,
+    ns: String,
+    name: String,
+    version: String,
+    change: Change,
+}
+
+#[derive(PartialEq)]
+enum Step {
+    Confirm,
+    Receipt,
+}
+
+enum Backend {
+    Demo(Mutex<demo::Demo>),
+    Live(client::Cluster),
+}
+pub struct Studio {
+    backend: OnceCell<Result<Option<Backend>>>,
+    pending: Mutex<VecDeque<(Step, Preview)>>,
+}
+
+impl Studio {
+    pub fn new(demo: bool) -> Self {
+        Self {
+            backend: if demo {
+                OnceCell::new_with(Some(Ok(Some(Backend::Demo(Mutex::default())))))
+            } else {
+                OnceCell::new()
+            },
+            pending: Mutex::default(),
+        }
+    }
+
+    async fn backend(&self) -> Result<Option<&Backend>> {
+        self.backend
+            .get_or_init(|| async {
+                Ok(timed(client::Cluster::configured())
+                    .await?
+                    .map(Backend::Live))
+            })
+            .await
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|err| *err)
+    }
+
+    fn remember(&self, step: Step, preview: Preview) {
+        let mut queue = self.pending.lock().unwrap();
+        if queue.len() >= 32 {
+            queue.pop_front();
+        }
+        queue.push_back((step, preview));
+    }
+
+    fn consume(&self, step: Step, ticket: &str) -> Result<Preview> {
+        let mut queue = self.pending.lock().unwrap();
+        let index = queue
+            .iter()
+            .position(|(s, item)| *s == step && item.ticket == ticket)
+            .ok_or(STALE)?;
+        queue
+            .remove(index)
+            .map(|(_, item)| item)
+            .filter(|item| item.created.elapsed() < PREVIEW_TTL)
+            .ok_or(STALE)
+    }
+}
+
+async fn timed<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(Duration::from_secs(8), future)
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::GATEWAY_TIMEOUT,
+                "集群响应超时。若已提交操作，请先刷新核对结果。",
+            )
+        })?
+}
+
+impl Backend {
+    fn context(&self) -> &str {
+        match self {
+            Self::Live(c) => &c.context,
+            Self::Demo(_) => "perch-demo",
+        }
+    }
+
+    async fn overview(&self, ns: &str) -> Overview {
+        match self {
+            Self::Live(c) => {
+                // A namespace-scoped Role often cannot list namespaces or services.
+                // Keep each successful section visible even if another API rejects us.
+                let (namespaces, deployments, pods, services) = tokio::join!(
+                    timed(c.namespaces()),
+                    timed(c.deployments(ns)),
+                    timed(c.pods(ns)),
+                    timed(c.services(ns)),
+                );
+                Overview {
+                    namespaces,
+                    deployments,
+                    pods,
+                    services,
+                }
+            }
+            Self::Demo(sim) => {
+                let d = sim.lock().unwrap();
+                Overview {
+                    namespaces: d.namespaces(),
+                    deployments: d.deployments(ns),
+                    pods: d.pods(ns),
+                    services: d.services(ns),
+                }
+            }
+        }
+    }
+
+    async fn deployment(&self, ns: &str, name: &str) -> Result<Deployment> {
+        match self {
+            Self::Live(c) => timed(c.deployment(ns, name)).await,
+            Self::Demo(sim) => sim.lock().unwrap().deployment(ns, name),
+        }
+    }
+
+    async fn change(&self, p: &Preview) -> Result<()> {
+        match self {
+            Self::Live(c) => timed(c.change(&p.ns, &p.name, &p.version, p.change)).await,
+            Self::Demo(sim) => sim
+                .lock()
+                .unwrap()
+                .change(&p.ns, &p.name, &p.version, p.change),
+        }
+    }
+
+    async fn logs(&self, ns: &str, pod: &str, container: &str) -> Result<String> {
+        match self {
+            Self::Live(c) => timed(c.logs(ns, pod, container)).await,
+            Self::Demo(sim) => sim.lock().unwrap().logs(ns, pod, container),
+        }
+    }
+}
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/k8s", get(index))
+        .route("/k8s/{ns}/pods/{pod}/logs/{container}", get(logs))
+        .route("/k8s/{ns}/deployments/{name}/preview", post(preview))
+        .route("/k8s/confirm", post(confirm))
+}
+
+fn valid_name(value: &str, dotted: bool) -> bool {
+    let allowed_end = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    value.len() <= if dotted { 253 } else { 63 }
+        && value.split('.').all(|part| {
+            let bytes = part.as_bytes();
+            !part.is_empty()
+                && allowed_end(bytes[0])
+                && allowed_end(bytes[bytes.len() - 1])
+                && bytes.iter().all(|&b| b == b'-' || allowed_end(b))
+        })
+        && (dotted || !value.contains('.'))
+}
+
+fn render(app: &App, content: Markup) -> Response {
+    ui::page(app.demo(), "k8s", "K8s 工作室", false, content).into_response()
+}
+
+fn failure(app: &App, err: Error, ns: Option<&str>) -> Response {
+    let url = ns
+        .filter(|v| valid_name(v, false))
+        .map_or_else(|| "/k8s".to_owned(), view::url);
+    let content = html! {
+        section.panel.narrow {
+            h1 { "Kubernetes 请求未完成" }
+            p { (err.1) }
+            a.control href=(url) { (ui::icon("back")) "返回工作室" }
+        }
+    };
+    (err.0, render(app, content)).into_response()
+}
+
+#[derive(Deserialize)]
+struct Filter {
+    ns: Option<String>,
+    receipt: Option<String>,
+}
+
+async fn index(State(app): State<App>, Query(filter): Query<Filter>) -> Response {
+    let cluster = match app.studio.backend().await {
+        Ok(Some(c)) => c,
+        Ok(None) => return render(&app, view::setup()),
+        Err(err) => {
+            return (
+                err.0,
+                render(
+                    &app,
+                    html! {
+                        div.warn { (ui::icon("alert")) (err.1) }
+                        (view::setup())
+                    },
+                ),
+            )
+                .into_response();
+        }
+    };
+    let ns = filter.ns.as_deref().unwrap_or_else(|| match cluster {
+        Backend::Demo(_) => "default",
+        Backend::Live(c) => &c.namespace,
+    });
+    if !valid_name(ns, false) {
+        return failure(
+            &app,
+            Error(StatusCode::BAD_REQUEST, "命名空间名称无效。"),
+            None,
+        );
+    }
+    let data = cluster.overview(ns).await;
+    let receipt = filter
+        .receipt
+        .and_then(|id| app.studio.consume(Step::Receipt, &id).ok())
+        .filter(|p| p.ns == ns);
+    let content = view::overview(
+        cluster.context(),
+        ns,
+        &data,
+        receipt.as_ref().map(|p| p.name.as_str()),
+    );
+    render(&app, content)
+}
+
+async fn logs(
+    State(app): State<App>,
+    Path((ns, pod, container)): Path<(String, String, String)>,
+) -> Response {
+    if !valid_name(&ns, false) || !valid_name(&pod, true) || !valid_name(&container, false) {
+        return failure(
+            &app,
+            Error(StatusCode::BAD_REQUEST, "命名空间、Pod 或容器名无效。"),
+            None,
+        );
+    }
+    let result = async {
+        let c = app
+            .studio
+            .backend()
+            .await?
+            .ok_or(Error(StatusCode::SERVICE_UNAVAILABLE, "尚未连接集群。"))?;
+        let text = c.logs(&ns, &pod, &container).await?;
+        Ok(view::logs(c.context(), &ns, &pod, &container, &text))
+    }
+    .await;
+    match result {
+        Ok(content) => render(&app, content),
+        Err(err) => failure(&app, err, Some(&ns)),
+    }
+}
+
+#[derive(Deserialize)]
+struct Edit {
+    op: String,
+    replicas: Option<i32>,
+    version: String,
+}
+
+impl Edit {
+    fn change(&self, deployment: &Deployment) -> Result<Change> {
+        if self.version.is_empty()
+            || Some(&self.version) != deployment.metadata.resource_version.as_ref()
+            || deployment.metadata.deletion_timestamp.is_some()
+        {
+            return Err(STALE);
+        }
+        let spec = deployment.spec.as_ref().ok_or(STALE)?;
+        match (self.op.as_str(), self.replicas) {
+            ("scale", Some(n)) if (0..=MAX_REPLICAS).contains(&n) => {
+                if n == spec.replicas.unwrap_or(1) {
+                    return Err(Error(
+                        StatusCode::BAD_REQUEST,
+                        "目标副本数与当前设置相同，无需调整。",
+                    ));
+                }
+                Ok(Change::Scale(n))
+            }
+            ("restart", None) => {
+                if spec.paused == Some(true) || spec.replicas == Some(0) {
+                    return Err(Error(
+                        StatusCode::CONFLICT,
+                        "此工作负载已暂停或副本数为零，无法立即重启。",
+                    ));
+                }
+                Ok(Change::Restart)
+            }
+            _ => Err(Error(
+                StatusCode::BAD_REQUEST,
+                "操作无效，目标副本数须为 0–100。",
+            )),
+        }
+    }
+}
+
+async fn preview(
+    State(app): State<App>,
+    Path((ns, name)): Path<(String, String)>,
+    Form(edit): Form<Edit>,
+) -> Response {
+    if !valid_name(&ns, false) || !valid_name(&name, true) {
+        return failure(
+            &app,
+            Error(StatusCode::BAD_REQUEST, "命名空间或工作负载名称无效。"),
+            None,
+        );
+    }
+    let result = async {
+        let c = app.studio.backend().await?.ok_or(STALE)?;
+        let workload = c.deployment(&ns, &name).await?;
+        let change = edit.change(&workload)?;
+        let p = Preview {
+            ticket: auth::random_key(),
+            created: Instant::now(),
+            ns: ns.clone(),
+            name,
+            version: edit.version,
+            change,
+        };
+        let content = view::preview(c.context(), &p, &workload);
+        app.studio.remember(Step::Confirm, p);
+        Ok(content)
+    }
+    .await;
+    match result {
+        Ok(content) => render(&app, content),
+        Err(err) => failure(&app, err, Some(&ns)),
+    }
+}
+
+#[derive(Deserialize)]
+struct Confirmation {
+    ticket: String,
+    confirm: Option<String>,
+}
+
+async fn confirm(State(app): State<App>, Form(form): Form<Confirmation>) -> Response {
+    if form.confirm.as_deref() != Some("yes") {
+        return failure(
+            &app,
+            Error(StatusCode::BAD_REQUEST, "请先预览并确认本次变更。"),
+            None,
+        );
+    }
+    let mut p = match app.studio.consume(Step::Confirm, &form.ticket) {
+        Ok(p) => p,
+        Err(err) => return failure(&app, err, None),
+    };
+    let result = async { app.studio.backend().await?.ok_or(STALE)?.change(&p).await }.await;
+    if let Err(err) = result {
+        return failure(&app, err, Some(&p.ns));
+    }
+    // A URL alone cannot manufacture a successful write, or be used to repeat one.
+    p.ticket = auth::random_key();
+    p.created = Instant::now();
+    let dest = format!("{}&receipt={}", view::url(&p.ns), p.ticket);
+    app.studio.remember(Step::Receipt, p);
+    Redirect::to(&dest).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_tickets_cannot_be_redeemed() {
+        let studio = Studio::new(true);
+        studio.remember(
+            Step::Confirm,
+            Preview {
+                ticket: "expired".into(),
+                ns: "default".into(),
+                name: "web".into(),
+                version: "1".into(),
+                change: Change::Restart,
+                created: Instant::now() - PREVIEW_TTL,
+            },
+        );
+        assert!(studio.consume(Step::Confirm, "expired").is_err());
+    }
+}

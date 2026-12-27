@@ -6,6 +6,7 @@ mod docker;
 mod engine;
 mod history;
 mod host;
+mod k8s;
 mod model;
 mod search;
 mod ui;
@@ -94,6 +95,7 @@ impl Node {
 struct App {
     gate: Arc<Gate>,
     node: Arc<Node>,
+    studio: Arc<k8s::Studio>,
     port: u16,
 }
 impl App {
@@ -179,6 +181,7 @@ fn router(app: App) -> Router {
             get(async || asset("image/svg+xml", include_str!("mark.svg"))),
         )
         .merge(docker::routes())
+        .merge(k8s::routes())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(app.clone(), auth::protect))
         .with_state(app)
@@ -205,7 +208,7 @@ async fn main() -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "perch-panel [--demo] [--port 8787]\nperch-panel --generate-token\nPERCH_TOKEN_FILE  管理密钥文件\nPERCH_ORIGIN      HTTPS 反向代理来源"
+                    "perch-panel [--demo] [--port 8787]\nperch-panel --generate-token\nPERCH_TOKEN_FILE  管理密钥文件\nPERCH_ORIGIN      HTTPS 反向代理来源\nPERCH_KUBECONFIG  可信 kubeconfig 文件路径（可选）\nPERCH_K8S_IN_CLUSTER=1  使用 Pod 的服务账号，与上项二选一"
                 );
                 return Ok(());
             }
@@ -241,7 +244,7 @@ async fn main() -> Result<(), String> {
         origin.unwrap_or_else(|| format!("http://127.0.0.1:{port}"))
     );
     if demo {
-        println!("演示模式 · 仅使用模拟数据，不连接本机与 Docker。")
+        println!("演示模式 · 仅使用模拟数据，不连接本机、Docker 或 Kubernetes。")
     }
     if generated {
         println!("本次访问密钥  {token}")
@@ -249,6 +252,7 @@ async fn main() -> Result<(), String> {
     let app = App {
         gate,
         node: Arc::new(Node::start(demo)),
+        studio: Arc::new(k8s::Studio::new(demo)),
         port,
     };
     axum::serve(listener, router(app))

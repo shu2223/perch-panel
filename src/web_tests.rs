@@ -26,6 +26,7 @@ fn panel(demo: bool) -> Router {
     router(App {
         gate,
         node,
+        studio: Arc::new(k8s::Studio::new(demo)),
         port: 8787,
     })
 }
@@ -49,7 +50,15 @@ async fn body(r: Response) -> String {
 async fn auth_required_for_host_and_docker_and_revoked_on_logout() {
     let app = panel(false);
     let form = format!("token={TOKEN}");
-    for url in ["/", "/system", "/docker", "/docker/new", "/docker/c/a"] {
+    for url in [
+        "/",
+        "/system",
+        "/docker",
+        "/docker/new",
+        "/docker/c/a",
+        "/k8s",
+        "/k8s/default/pods/web/logs/nginx",
+    ] {
         let r = send(&app, url, None, ORIGIN, "").await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
         assert_eq!(r.headers()[header::LOCATION], "/login");
@@ -162,4 +171,155 @@ async fn theme_changes_use_a_same_origin_post() {
     assert!(header.contains("perch_theme=light"));
     let html = body(send(&app, "/system", None, ORIGIN, "perch_theme=light").await).await;
     assert!(html.contains("<html class=\"light\"") && html.contains("切换深色"));
+}
+
+const WEB_PREVIEW: &str = "/k8s/default/deployments/web/preview";
+const COMMIT: &str = "/k8s/confirm";
+
+async fn preview_ticket(panel: &Router, edit: &str) -> String {
+    let review = send(panel, WEB_PREVIEW, Some(edit), ORIGIN, "").await;
+    assert_eq!(review.status(), StatusCode::OK);
+    let html = body(review).await;
+    assert!(html.contains("perch-demo") && html.contains("default"));
+    let ticket = html
+        .split_once("name=\"ticket\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    format!("ticket={ticket}&confirm=yes")
+}
+
+#[tokio::test]
+async fn studio_scopes_lists_and_container_logs_to_namespace() {
+    let app = panel(true);
+    let overview = body(send(&app, "/k8s", None, ORIGIN, "").await).await;
+    assert!(overview.contains("CrashLoopBackOff") && overview.contains("80/TCP"));
+    assert!(!overview.contains("prometheus:v3") && !overview.contains("<script"));
+    let other = body(send(&app, "/k8s?ns=monitoring", None, ORIGIN, "").await).await;
+    assert!(other.contains("grafana") && !other.contains("CrashLoopBackOff"));
+    let path = "/k8s/default/pods/web-7b9fd68b54-p4c01/logs/metrics";
+    let r = send(&app, path, None, ORIGIN, "").await;
+    assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(body(r).await.contains("GET /metrics"));
+    let missing = path.replace("default", "monitoring");
+    assert_eq!(
+        send(&app, &missing, None, ORIGIN, "").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    for url in [
+        "/k8s?ns=a.b",
+        "/k8s?ns=..%2Fapps",
+        "/k8s/default/pods/a%2Fb/logs/nginx",
+        "/k8s/default/pods/web/logs/..",
+        "/k8s/-bad/pods/web/logs/nginx",
+    ] {
+        assert_eq!(
+            send(&app, url, None, ORIGIN, "").await.status(),
+            StatusCode::BAD_REQUEST,
+            "{url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn studio_only_applies_reviewed_changes_once_and_rejects_stale_objects() {
+    let app = panel(true);
+    let scale = preview_ticket(&app, "op=scale&replicas=0&version=1201").await;
+    let restart = preview_ticket(&app, "op=restart&version=1201").await;
+    assert_eq!(
+        send(&app, COMMIT, Some(&scale), "null", "").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            COMMIT,
+            Some(scale.split('&').next().unwrap()),
+            ORIGIN,
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let original = body(send(&app, "/k8s", None, ORIGIN, "").await).await;
+    assert!(original.contains("web-7b9fd68b54-p4c01"));
+    let result = send(&app, COMMIT, Some(&scale), ORIGIN, "").await;
+    assert_eq!(result.status(), StatusCode::SEE_OTHER);
+    let dest = result.headers()[header::LOCATION].to_str().unwrap();
+    let after = body(send(&app, dest, None, ORIGIN, "").await).await;
+    assert!(after.contains("已提交 default/web") && !after.contains("web-7b9fd68b54-"));
+    assert!(
+        !body(send(&app, dest, None, ORIGIN, "").await)
+            .await
+            .contains("已提交")
+    );
+    for form in [&scale, &restart] {
+        assert_eq!(
+            send(&app, COMMIT, Some(form), ORIGIN, "").await.status(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            WEB_PREVIEW,
+            Some("op=restart&version=1202"),
+            ORIGIN,
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn studio_checks_actions_bounds_and_object_version_before_preview() {
+    let app = panel(true);
+    for form in [
+        "op=delete&version=1201",
+        "op=scale&replicas=-1&version=1201",
+        "op=scale&replicas=101&version=1201",
+        "op=scale&replicas=2&version=1201",
+        "op=restart&replicas=1&version=1201",
+    ] {
+        assert_eq!(
+            send(&app, WEB_PREVIEW, Some(form), ORIGIN, "")
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            WEB_PREVIEW,
+            Some("op=restart&version=1199"),
+            ORIGIN,
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(
+            &panel(false),
+            COMMIT,
+            Some("ticket=no&confirm=yes"),
+            ORIGIN,
+            ""
+        )
+        .await
+        .headers()[header::LOCATION],
+        "/login"
+    );
+    let restart = preview_ticket(&app, "op=restart&version=1201").await;
+    let submitted = send(&app, COMMIT, Some(&restart), ORIGIN, "").await;
+    assert_eq!(submitted.status(), StatusCode::SEE_OTHER);
+    let updated = body(send(&app, "/k8s", None, ORIGIN, "").await).await;
+    assert!(updated.contains("web-7b9fd68b5f-p4c01"));
 }

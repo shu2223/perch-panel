@@ -2,37 +2,36 @@
 
 **源码公开，禁止商业用途。** 本项目采用 [PolyForm Noncommercial 1.0.0](LICENSE) 许可。
 
-Perch 是一个面向单台 Linux 服务器的轻量网页面板。先看主机是否正常，再按需部署应用。优先面向 Ubuntu VPS，日常操作只需要浏览器。没有 Docker 时也能使用主机监控。
+Perch 是一个面向单台 Linux 服务器的轻量网页面板。默认打开主机概览。本分支新增 [K8s 工作室](deploy/Kubernetes.md)，通过 Kubernetes API 管理已有集群。本机 Docker 和 Kubernetes 可以分别启用，也可以都不配置。
 
 ![Perch 演示主机和容器监控](docs/overview-v2.png)
 
-[手机界面](docs/phone-v2.png) · [主机和容器列表](docs/systems-v2.png) · [Ubuntu 安装说明](deploy/使用说明.md) · [验证记录](docs/验证记录.md) · [与 Portainer 的功能对齐](docs/功能对齐.md)
+[K8s 工作室截图](docs/k8s.png) · [手机界面](docs/phone-v2.png) · [主机和容器列表](docs/systems-v2.png) · [Ubuntu 安装说明](deploy/使用说明.md) · [验证记录](docs/验证记录.md) · [与 Portainer 的功能对齐](docs/功能对齐.md)
 
-监控界面参考 [Beszel](https://github.com/henrygd/beszel) 的主机列表和[单机详情](https://beszel.dev/image/system-full.png)。Perch 默认打开当前主机。顶部可搜索指标、应用和容器，切换明暗外观，进入系统信息、Docker 管理或部署应用。点左上角的 Perch 回到首页。
+监控界面参考 [Beszel](https://github.com/henrygd/beszel) 的主机列表和[单机详情](https://beszel.dev/image/system-full.png)。顶部可搜索指标、应用和容器，切换明暗外观，进入系统信息、Docker 管理或 K8s 工作室。点左上角的 Perch 回到首页。
 
 ## 现在可以做什么
 
-| 页面 | 0.2.1 已实现 |
+| 页面 | 当前分支已实现 |
 | --- | --- |
 | 主机概览 | 主机与容器的 CPU、内存、网络趋势，系统盘占用与读写，负载及 CPU 占用前五的进程。悬停查看样本，按名称筛选容器。可选 1、3、5、15、30 或 60 分钟，支持单列、双列及暂停刷新。 |
 | 主机列表 | 查看单台主机的资源占用和运行中容器的最近采样。选择容器查看端口、数据挂载及日志。 |
 | 系统信息 | 查看内核、架构、处理器、负载、可用空间和网卡累计计数。 |
+| K8s 工作室 | 切换命名空间，查看 Deployment、Pod 和 Service，按容器读取日志。预览并确认 Deployment 扩缩容或重启。 |
 | 应用部署 | 接入本地 Docker。选择 Nginx、Uptime Kuma 或 FreshRSS，填写名称和端口，预览镜像、端口和数据挂载，确认后部署。 |
 | 容器详情 | 检查状态、日志、端口、挂载、网络及已有 Compose 项目名。启动、停止和重启都要单独确认。镜像、网络和卷提供只读清单。 |
 
-第一版仅支持单管理员和本机 Docker。暂不提供多机接入、Compose 文件导入、应用升级、备份、删除容器、终端或系统写操作。首页反映主机资源，应用能否对外服务需要额外检查。演示模式的数据全部由程序模拟，重启后还原。
+单管理员面板一次连接一个 Kubernetes 上下文。主机概览中的容器图表仍取自本机 Docker，集群状态在工作室内查看。工作室暂不创建集群、不导入 YAML，也不删除资源。演示模式的数据全部由程序模拟，重启后还原。
 
 ## 运行
 
 使用打包好的 Linux 文件时，按[安装说明](deploy/使用说明.md)操作。编译源码需要 Rust 1.95 或更新版本。
 
 ```sh
-git clone https://github.com/shu2223/perch-panel.git
-cd perch-panel
 cargo run --locked -- --demo
 ```
 
-打开 [本机演示](http://127.0.0.1:8787)。演示模式不读取真实主机数据，不连接 Docker，不需要密钥。只监听本机，勿通过代理对外分享。结束演示后，在终端按 Ctrl+C。
+在本分支根目录执行上面的命令，打开 [本机演示](http://127.0.0.1:8787) 或直接进入 [K8s 工作室](http://127.0.0.1:8787/k8s)。演示模式不读取真实主机数据、Docker 或集群配置，不需要密钥。只监听本机，勿通过代理对外分享。结束演示后，在终端按 Ctrl+C。
 
 ```sh
 cargo build --release --locked
@@ -49,7 +48,8 @@ cargo build --release --locked
 - **趋势记录。** 最近一小时的数据只存在内存里，重启后重新采集。横轴采用 UTC。较长的窗口按时间分段并保留每段峰值对应的样本，悬停查看该样本的时刻和数值。每张容器图最多展示 12 条序列，优先显示近期活动的容器。
 - **提醒。** 系统盘占用达到 90% 时提示剩余空间。CPU 或内存连续 11 个采样点达到 90% 时提示检查。超过 10 秒未采到新数据时标记过期。这些是本地提示，未接入通知或自动修复。
 - **权限。** 默认监听回环地址，写操作核对 Host 和 Origin。会话存于内存，最长 12 小时，最多 8 个。支持独立 HTTPS 反向代理入口。容器日志最多取最近 100 行并截断至约 64 KiB，日志可能含敏感信息。请只让受信任的管理员接触面板和 Docker 套接字。
-- **可选部署模块。** 每个 Node 归集一台主机的采样和部署目标。访问主机页面不会请求 Docker。真实部署通过 Bollard 访问本机 Docker API，镜像由服务端模板指定，不执行用户命令。当前只建一个 Node。远端认证、传输和主机切换尚未实现。
+- **本机 Docker。** 通过 Bollard 访问本机 Docker API，镜像由服务端模板指定，不执行用户命令。
+- **Kubernetes。** 工作室按需初始化 kube-rs 客户端。显式指定 `PERCH_KUBECONFIG` 或 `PERCH_K8S_IN_CLUSTER=1`，无需 kubectl 或 Docker。访问主机页不会连接集群。支持范围、权限和验证步骤见 [Kubernetes 接入指南](deploy/Kubernetes.md)。
 
 ## 参与开发
 
@@ -59,7 +59,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-自动测试会在回环地址创建临时模拟 Docker API，不要求本机安装 Docker，也不会更改真实容器。建议在可丢弃的 Ubuntu VPS 上单独验证联网拉取、镜像架构兼容性、首次配置、数据持久化和代理访问，再用于重要服务。
+自动测试在回环地址创建临时模拟 Docker 和 Kubernetes API，不会读取本机集群凭据或更改真实容器。建议在可丢弃的 Ubuntu VPS 上单独验证联网拉取、镜像架构兼容性、首次配置、数据持久化和代理访问，再用于重要服务。
 
 ## 许可
 

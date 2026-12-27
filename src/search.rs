@@ -75,6 +75,12 @@ fn local_results(host: &Host, terms: &[&str]) -> Vec<Html> {
             "服务 容器管理 日志",
         ),
         (
+            "/k8s",
+            "K8s 工作室",
+            "Kubernetes · 工作负载、Pod 日志与服务",
+            "容器管理 集群 命名空间 namespace deployment service 扩缩容 重启 副本",
+        ),
+        (
             "/docker/new",
             "部署应用",
             "从应用库选择模板",
@@ -171,7 +177,7 @@ mod tests {
             hostname: "Ubuntu-SG".into(),
             ..Default::default()
         };
-        assert_eq!(local_results(&h, &[]).len(), 5);
+        assert_eq!(local_results(&h, &[]).len(), 6);
         let first = |terms: &[&str]| {
             local_results(&h, terms)
                 .into_iter()
@@ -182,5 +188,6 @@ mod tests {
         assert!(first(&["ubuntu-sg"]).contains("Ubuntu-SG"));
         assert!(first(&["docker", "内存"]).contains("/#docker-memory"));
         assert!(first(&["应用部署"]).contains("/docker/new"));
+        assert!(first(&["kubernetes"]).contains("/k8s"));
     }
 }

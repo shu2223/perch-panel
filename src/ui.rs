@@ -21,6 +21,9 @@ pub fn icon(key: &str) -> Markup {
         "history" => "M3 10A9 9 0 1 1 4 16M3 4v6h6M12 7v5l3 2",
         "home" => "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
         "box" => "m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5",
+        "k8s" => {
+            "M12 2 20 6 22 14 16.5 21H7.5L2 14 4 6Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM12 9V5m2.4 5.1 3-2.4m-2.5 5 3.7.8m-5.3 1.2 1.7 3.5m-4.3-3.5L9 18.2m.1-5.5-3.7.8m4.2-3.4-3-2.4"
+        }
         "server" => {
             "M4 3h16a1 1 0 0 1 1 1v6H3V4a1 1 0 0 1 1-1ZM3 14h18v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM6 6.5h1m-1 11h1"
         }
@@ -66,7 +69,7 @@ fn doc(title: &str, refresh: Option<u8>, body: Markup) -> Html<String> {
                     @if let Some(seconds)=refresh {meta http-equiv="refresh" content=(seconds);}
                     title {(title)" · Perch"}
                     link rel="icon" href="/mark.svg";
-                    link rel="stylesheet" href="/style.css?v=2";
+                    link rel="stylesheet" href="/style.css?v=3";
                 }
                 body {(body)}
             }
@@ -101,18 +104,21 @@ fn layout(
                     input name="q" type="search" placeholder="搜索…" aria-label="搜索主机、指标和容器" maxlength="64";
                 }
                 nav aria-label="主菜单"{
-                    @if demo {span.demo title="仅使用模拟数据，不连接真实 Docker"{"演示模式"}}
+                    @if demo {span.demo title="仅使用模拟数据，不连接真实主机、Docker 或 Kubernetes"{"演示模式"}}
                     a.tool.mobile-search href="/search" title="搜索" aria-label="搜索"{(icon("search"))}
                     a.tool.selected[section=="systems"] href="/systems" title="主机列表" aria-label="主机列表"{(icon("server"))}
                     a.tool.selected[section=="server"] href="/system" title="系统信息" aria-label="系统信息"{(icon("monitor"))}
                     a.tool.selected[section=="box"] href="/docker" title="Docker 管理" aria-label="Docker 管理"{(icon("box"))}
+                    a.tool.kube-link.selected[section=="k8s"] href="/k8s" title="Kubernetes 管理" aria-label="K8s 工作室"{(icon("k8s")) span{"K8s"}}
                     form method="post" action="/theme"{
                         button.tool title=(theme) aria-label=(theme){(icon(if light(){"moon"}else{"sun"}))}
                     }
                     @if !demo{
                         form method="post" action="/logout" {button.tool title="退出登录" aria-label="退出登录"{(icon("exit"))}}
                     }
-                    a.control.create href="/docker/new" title="部署应用" aria-label="部署应用"{(icon("plus")) span{"部署应用"}}
+                    @if section!="k8s" {
+                        a.control.create href="/docker/new" title="使用 Docker 部署应用" aria-label="部署应用"{(icon("plus")) span{"部署应用"}}
+                    }
                 }
             }
             main.wrap{(content)}
