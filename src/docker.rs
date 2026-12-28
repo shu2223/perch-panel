@@ -1,8 +1,14 @@
 //! Routes for the optional deployment module. Overview requests never contact Docker.
+mod compose;
+mod lifecycle;
+mod limits;
+mod resources;
+mod volumes;
 use crate::{
     App,
     engine::Engine,
-    model::{Action, Plan, Service, Snapshot},
+    jobs::{self, Job},
+    model::{Action, Plan, ResourceLimits, Service, Snapshot},
     ui::{icon, page, pair},
 };
 use axum::{
@@ -17,7 +23,12 @@ use serde::Deserialize;
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .merge(compose::routes())
+        .merge(lifecycle::routes())
+        .merge(limits::routes())
+        .merge(volumes::routes())
         .route("/docker", get(index))
+        .route("/docker/resources", get(resources::index))
         .route("/docker/new", get(catalog))
         .route("/docker/new/{slug}", get(setup).post(deploy))
         .route("/docker/c/{id}", get(detail))
@@ -62,8 +73,12 @@ const APPS: [Template; 3] = [
     },
 ];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Config {
+    #[serde(default)]
+    cpu: u16,
+    #[serde(default)]
+    memory: u16,
     name: String,
     port: u16,
     confirm: Option<String>,
@@ -82,7 +97,11 @@ impl Template {
         if form.port < 1024 || form.port == panel {
             return Err("请选择 1024–65535 之间的端口，并避开面板端口。".into());
         }
+        let limits = ResourceLimits::checked(form.cpu, form.memory)
+            .ok_or("请选择列表中的 CPU 和内存上限。")?;
         Ok(Plan {
+            limits,
+            volume: None,
             name: name.into(),
             image: self.image,
             port: form.port,
@@ -115,13 +134,18 @@ impl App {
         }
         Engine::connect().await?.snapshot().await
     }
-    async fn find(&self, id: &str) -> Result<Service, String> {
-        self.snapshot()
-            .await?
-            .services
-            .into_iter()
-            .find(|s| s.id == id)
-            .ok_or("未找到这个容器，请刷新列表。".into())
+    pub(crate) async fn find(&self, id: &str) -> Result<Service, String> {
+        let item = if let Some(sim) = &self.node.simulation {
+            sim.lock()
+                .unwrap()
+                .snapshot()
+                .services
+                .into_iter()
+                .find(|s| s.id == id)
+        } else {
+            Engine::connect().await?.by_id(id).await?
+        };
+        item.ok_or("未找到这个容器，请刷新列表。".into())
     }
     async fn logs(&self, id: &str) -> Result<String, String> {
         if let Some(s) = &self.node.simulation {
@@ -129,24 +153,33 @@ impl App {
         }
         Engine::connect().await?.logs(id).await
     }
-    async fn run_plan(&self, plan: &Plan) -> Result<String, String> {
-        let _guard = self
-            .node
-            .writes
-            .try_lock()
-            .map_err(|_| "另一项操作正在进行，请稍后重试。")?;
-        if let Some(s) = &self.node.simulation {
-            return s.lock().unwrap().deploy(plan);
+    async fn run_plan(&self, plan: Plan, job: &Job) -> Result<String, String> {
+        job.step("核对名称、端口和数据卷");
+        if let Some(sim) = &self.node.simulation {
+            let mut s = sim.lock().unwrap();
+            validate_install(&s.snapshot(), &plan, true)?;
+            job.step("模拟拉取并启动应用");
+            let id = s.deploy(&plan)?;
+            job.attach(&id);
+            job.step("模拟本机访问检查");
+            return Ok("模拟部署完成，本机入口返回 HTTP 200。".into());
         }
-        let docker = Engine::connect().await?;
-        let snapshot = docker.snapshot().await?;
-        if snapshot.services.iter().any(|s| s.name == plan.name) {
-            return Err("已存在同名容器，请更换名称。".into());
+        let engine = Engine::connect().await?;
+        validate_install(&engine.snapshot().await?, &plan, false)?;
+        engine.pull(&plan, job).await?;
+        // Only serialize the short mutation phase. Pulling does not block other containers.
+        let id = {
+            let _guard = self.node.writes.lock().await;
+            validate_install(&engine.snapshot().await?, &plan, false)?;
+            engine.launch(&plan, job).await?
+        };
+        job.step("检查本机 HTTP 入口");
+        if let Some(code) = ready(&engine, &id, &plan).await {
+            return Ok(format!(
+                "部署完成，本机入口返回 HTTP {code}。请按应用要求完成首次配置。"
+            ));
         }
-        if std::net::TcpListener::bind(("127.0.0.1", plan.port)).is_err() {
-            return Err("该端口已占用或不可用，请换一个端口。".into());
-        }
-        docker.deploy(plan).await
+        Err("容器已创建，但尚未确认应用可访问。请打开容器查看状态和日志，稍后再检查。".into())
     }
     async fn change(&self, id: &str, action: Action) -> Result<(), String> {
         let _guard = self
@@ -154,10 +187,24 @@ impl App {
             .writes
             .try_lock()
             .map_err(|_| "另一项操作正在进行，请稍后重试。")?;
-        if let Some(s) = &self.node.simulation {
-            return s.lock().unwrap().act(id, action);
+        let current = self.find(id).await?;
+        if lifecycle::reserved(&current) && action != Action::Stop {
+            return Err("保留的容器只能通过应用版本切换恢复。".into());
         }
-        Engine::connect().await?.act(id, action).await
+        let result = if let Some(s) = &self.node.simulation {
+            s.lock().unwrap().act(id, action)
+        } else {
+            Engine::connect().await?.act(id, action).await
+        };
+        let verb = match action {
+            Action::Start => "启动",
+            Action::Stop => "停止",
+            Action::Restart => "重启",
+        };
+        self.node
+            .ops
+            .record(format!("Docker · {verb} {}", current.name), result.is_ok());
+        result
     }
 }
 
@@ -166,25 +213,21 @@ struct View {
     tab: Option<String>,
 }
 fn badge(s: &Service) -> Markup {
-    let state = match s.state.as_str() {
-        "running" if s.status.contains("(unhealthy)") => "健康检查失败",
-        "running" => "运行中",
-        "created" => "待启动",
-        "restarting" => "重启中",
-        "paused" => "已暂停",
-        "exited" if s.status.starts_with("Exited (0)") => "已停止",
-        "exited" => "已退出",
-        "dead" => "异常",
-        "removing" => "移除中",
-        _ => "未知状态",
-    };
-    html! {span.status.idle[state!="运行中"].caution[matches!(state,"健康检查失败"|"已退出"|"异常"|"重启中")]{i{}(state)}}
+    let (state, caution) = crate::model::container_state(&s.state, &s.status);
+    html! {span.status.idle[state!="运行中"].caution[caution]{i{}(state)}}
 }
 fn service_url(s: &Service) -> String {
     format!("/docker/c/{}", s.id)
 }
+async fn catalog_snapshot(app: &App) -> Result<Snapshot, String> {
+    if app.demo() {
+        app.snapshot().await
+    } else {
+        Engine::connect().await?.catalog().await
+    }
+}
 async fn index(State(app): State<App>, Query(view): Query<View>) -> Response {
-    let result = app.snapshot().await;
+    let result = catalog_snapshot(&app).await;
     render(
         &app,
         "Docker 部署",
@@ -192,10 +235,14 @@ async fn index(State(app): State<App>, Query(view): Query<View>) -> Response {
             div.row.title{
                 h1{"Docker 部署"}
                 div.buttons{
+                    @if result.is_ok(){a.control href="/docker/resources"{(icon("box"))"资源引用"}}
+                    a.control href="/docker/backups"{(icon("disk"))"卷备份"}
+                    a.control href="/docker/jobs"{(icon("clock"))"任务记录"}
                     a.control href="/docker"{(icon("refresh"))"刷新"}
                     @if result.is_ok(){a.primary href="/docker/new"{(icon("plus"))"部署应用"}}
                 }
             }
+            (app.node.jobs.summary())
             @match result{
                 Err(msg)=>section.panel.offline{
                     (icon("box")) h2{"Docker 未连接"}
@@ -206,14 +253,18 @@ async fn index(State(app): State<App>, Query(view): Query<View>) -> Response {
                 Ok(snap)=>{
                     @let tab=view.tab.as_deref().unwrap_or("containers");
                     div.subnav{
-                        @for (key,label,count) in [("containers","容器",snap.services.len()),("images","镜像",snap.images.len()),("volumes","数据卷",snap.volumes.len()),("networks","网络",snap.networks.len())]{
+                        @for (key,label,count) in [("containers","容器",snap.services.len()),("compose","Compose",compose::count(&snap)),("images","镜像",snap.images.len()),("volumes","数据卷",snap.volumes.len()),("networks","网络",snap.networks.len())]{
                             a.selected[tab==key] href=(format!("/docker?tab={key}")){(label)" "(count)}
                         }
                     }
                     section.panel.catalog {
-                        @if let Some(items)=match tab {"images"=>Some(&snap.images),"volumes"=>Some(&snap.volumes),"networks"=>Some(&snap.networks),_=>None}{
+                        @if tab=="compose"{(compose::index(&snap))}
+                        @else if let Some(items)=match tab {"images"=>Some(&snap.images),"volumes"=>Some(&snap.volumes),"networks"=>Some(&snap.networks),_=>None}{
                             @if items.is_empty(){p.muted{"当前没有资源。"}}
-                            @for r in items {div.item{b{(&r.name)}span.muted{(&r.detail)}}}
+                            @for r in items {div.item{
+                                div.appname{b{(&r.name)}small{(&r.detail)}}
+                                @if tab=="volumes"{(lifecycle::volume_link(&snap,&r.name,app.port))}
+                            }}
                         } @else {
                             @if snap.services.is_empty(){p{"这台服务器还没有容器。"}a.control href="/docker/new"{"选择第一个应用"}}
                             @for s in &snap.services{
@@ -262,6 +313,7 @@ fn setup_page(app: &App, t: &Template, form: &Config, msg: &str) -> Response {
                 form.stack method="post"{
                     label{"应用名称" input required name="name" value=(&form.name) minlength="2" maxlength="40";}
                     label{"服务器端口" input required type="number" name="port" value=(form.port) min="1024" max="65535";}
+                    (limits::choices(&ResourceLimits{cpu:form.cpu,memory:form.memory},app))
                     @if !msg.is_empty(){div.warn{(msg)}}
                     div.buttons{a.control href="/docker/new"{"返回应用库"} button.primary{"预览部署"}}
                 }
@@ -279,7 +331,7 @@ async fn setup(State(app): State<App>, Path(slug): Path<String>) -> Response {
         &Config {
             name: slug,
             port: t.port,
-            confirm: None,
+            ..Default::default()
         },
         "",
     )
@@ -296,6 +348,9 @@ async fn deploy(
         Ok(v) => v,
         Err(msg) => return setup_page(&app, t, &form, &msg),
     };
+    if let Err(msg) = limits::capacity(&app, plan.limits) {
+        return setup_page(&app, t, &form, msg);
+    }
     if form.confirm.as_deref() != Some("yes") {
         return render(
             &app,
@@ -308,11 +363,13 @@ async fn deploy(
                         (pair("端口映射",format!("127.0.0.1:{} → {}/tcp",plan.port,plan.internal)))
                         (pair("应用数据",plan.data_path.map_or("不创建数据卷".into(),|p|format!("新建独立数据卷，挂载到 {p}"))))
                         (pair("重启策略","随 Docker 启动，手动停止后保持停止"))
+                        (limits::summary(plan.limits))
                     }
-                    p.hint{@if app.demo(){"仅模拟部署，不会下载镜像或访问服务器。"}@else{"仅绑定服务器本机。远程访问需配置端口转发或 HTTPS 反向代理。首次拉取可能需要几分钟，请勿重复提交。"}}
+                    p.hint{@if app.demo(){"仅模拟部署，不会下载镜像或访问服务器。"}@else{"仅绑定服务器本机。远程访问需配置端口转发或 HTTPS 反向代理。任务在后台运行，首次拉取上限为 20 分钟。请勿重复提交。"}}
                     form.buttons method="post"{
                         input type="hidden" name="name" value=(&plan.name);
                         input type="hidden" name="port" value=(plan.port);
+                        (limits::hidden(plan.limits))
                         a.control href=(format!("/docker/new/{}",t.slug)){"返回配置"}
                         button.primary name="confirm" value="yes"{"确认部署"}
                     }
@@ -320,10 +377,84 @@ async fn deploy(
             },
         );
     }
-    match app.run_plan(&plan).await {
-        Ok(id) => Redirect::to(&format!("/docker/c/{id}")).into_response(),
-        Err(msg) => setup_page(&app, t, &form, &msg),
+    submit(&app, plan)
+}
+fn submit(app: &App, plan: Plan) -> Response {
+    let worker = app.clone();
+    jobs::start(app, "部署", plan.name.clone(), move |job| async move {
+        worker.run_plan(plan, &job).await
+    })
+}
+fn validate_install(snapshot: &Snapshot, plan: &Plan, demo: bool) -> Result<(), String> {
+    if snapshot.services.iter().any(|s| s.name == plan.name) {
+        return Err("已存在同名容器，请更换名称。".into());
     }
+    if !demo && std::net::TcpListener::bind(("127.0.0.1", plan.port)).is_err() {
+        return Err("端口已被占用或不可用，请换一个端口。".into());
+    }
+    if let Some(name) = plan.volume.as_ref()
+        && (!snapshot
+            .saved
+            .iter()
+            .any(|v| &v.name == name && v.app.image == plan.image && v.app.original == plan.name)
+            || snapshot
+                .services
+                .iter()
+                .any(|s| s.volume_names.contains(name)))
+    {
+        return Err("原数据卷已被占用或无法核实，请刷新列表。".into());
+    }
+    Ok(())
+}
+async fn ready(engine: &Engine, id: &str, plan: &Plan) -> Option<u16> {
+    let port = plan.port;
+    // Uptime Kuma took close to 100 seconds on a busy emulated ARM host.
+    let seconds = if APPS
+        .iter()
+        .any(|t| t.slug == "uptime-kuma" && t.image == plan.image)
+    {
+        180
+    } else {
+        100
+    };
+    let timeout = std::time::Duration::from_secs(seconds);
+    tokio::time::timeout(timeout, async {
+        let mut restarting = 0;
+        loop {
+            let code = crate::ops::http_status(port)
+                .await
+                .filter(|n| (200..400).contains(n));
+            // A slow inventory read must not immediately roll back a responsive app.
+            if let Ok(row) = engine.by_id(id).await {
+                let state = row?;
+                if state.state == "restarting" {
+                    restarting += 1;
+                    if restarting >= 3 {
+                        return None;
+                    }
+                } else {
+                    restarting = 0;
+                }
+                if matches!(state.state.as_str(), "dead" | "exited" | "removing") {
+                    return None;
+                }
+                if code.is_some()
+                    && state.state == "running"
+                    && state
+                        .ports
+                        .iter()
+                        .any(|p| p.starts_with(&format!("127.0.0.1:{port} → ")))
+                    && !state.status.contains("(unhealthy)")
+                {
+                    return code;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 fn lines(list: &[String]) -> Markup {
     html! {
@@ -346,6 +477,16 @@ async fn detail(
     } else {
         None
     };
+    let processes = if view.tab.as_deref() == Some("processes") {
+        Some(crate::ops::container_processes(&app, &s).await)
+    } else {
+        None
+    };
+    let resources = if logs.is_none() && processes.is_none() {
+        limits::details(&app, &s).await
+    } else {
+        html! {}
+    };
     render(
         &app,
         &s.name,
@@ -357,16 +498,18 @@ async fn detail(
                     @if s.state=="running" {
                         a.control href=(format!("{href}/restart")){"重启"}
                         a.control href=(format!("{href}/stop")){"停止"}
-                    } @else if matches!(s.state.as_str(),"created"|"exited"){
+                    } @else if !lifecycle::reserved(&s)&&matches!(s.state.as_str(),"created"|"exited"){
                         a.primary href=(format!("{href}/start")){"启动"}
                     }
                 }
             }
             div.subnav{
-                a.selected[logs.is_none()] href=(&href){"部署详情"}
+                a.selected[logs.is_none()&&processes.is_none()] href=(&href){"部署详情"}
+                a.selected[processes.is_some()] href=(format!("{href}?tab=processes")){"容器进程"}
                 a.selected[logs.is_some()] href=(format!("{href}?tab=logs")){"运行日志"}
             }
-            @if let Some(result)=logs{
+            @if let Some(content)=processes{(content)}
+            @else if let Some(result)=logs{
                 section.panel{
                     div.row{h2{"最近 100 行"}a.control href=(format!("{href}?tab=logs")){(icon("refresh"))"刷新日志"}}
                     p.muted{"日志可能含有敏感信息，请先检查再分享。"}
@@ -378,10 +521,14 @@ async fn detail(
             } @else {
                 section.panel{dl{
                     (pair("镜像",&s.image))(pair("容器状态",&s.status))
-                    @if let Some(project)=&s.project{(pair("Compose 项目",project))}
+                    (resources)
+                    @if let Some(project)=&s.project{
+                        (pair("Compose 项目",html!{a.back href=(format!("/docker/compose/{}",crate::ops::encode(project))){(project)(icon("right"))}}))
+                    }
                     (pair("端口映射",lines(&s.ports)))(pair("数据挂载",lines(&s.mounts)))(pair("所在网络",lines(&s.networks)))(pair("容器 ID",&s.id))
                 }
                 @if s.state=="running" && !s.status.contains("(healthy)"){p.muted{"容器运行不代表应用已就绪，请结合日志确认。"}}
+                (lifecycle::controls(&s,app.port))
                 @if s.ports.iter().any(|b|b.starts_with("127.0.0.1:")){p.hint{"127.0.0.1 指服务器本机。从其他设备访问时，需要为对应端口设置 SSH 转发或 HTTPS 反向代理。"}}
                 }
             }
@@ -452,7 +599,7 @@ mod tests {
                 &Config {
                     name: name.into(),
                     port,
-                    confirm: None,
+                    ..Default::default()
                 },
                 8787,
             )

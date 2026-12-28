@@ -1,4 +1,6 @@
-//! One local sampler per host. No shell commands or persistent metric storage.
+//! One local sampler per host. Only bounded resource samples are persisted.
+pub(crate) mod metrics;
+mod traffic;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -8,6 +10,7 @@ use sysinfo::{
     Disk, DiskRefreshKind, Disks, MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, Networks,
     ProcessRefreshKind, ProcessesToUpdate, System,
 };
+pub use traffic::{Count, Interface};
 
 pub const HISTORY: usize = 1200;
 const TOP: usize = 5;
@@ -31,6 +34,8 @@ pub struct Host {
     pub net_available: bool,
     pub rx: u64,
     pub tx: u64,
+    pub interfaces: Vec<Interface>,
+    pub traffic: [Count; 3],
     pub rx_total: u64,
     pub tx_total: u64,
     pub uptime: u64,
@@ -41,8 +46,11 @@ pub struct Host {
     pub history: Vec<Point>,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Point {
+    #[serde(skip)]
+    pub previous: bool,
     pub epoch: u64,
     pub disk_available: bool,
     pub ram_available: bool,
@@ -65,6 +73,12 @@ pub struct Process {
     pub memory: u64,
 }
 
+impl Process {
+    pub(crate) fn matches(&self, lowercase: &str) -> bool {
+        self.name.to_lowercase().contains(lowercase) || self.pid.to_string() == lowercase
+    }
+}
+
 pub struct Monitor {
     system: Option<System>,
     networks: Option<Networks>,
@@ -74,6 +88,8 @@ pub struct Monitor {
     history: VecDeque<Point>,
     last: Option<Instant>,
     host: Host,
+    traffic: traffic::Traffic,
+    restored: Option<(u64, u64)>,
 }
 
 impl Default for Monitor {
@@ -115,6 +131,8 @@ impl Monitor {
             sectors: None,
             history: VecDeque::with_capacity(HISTORY),
             last: None,
+            traffic: Default::default(),
+            restored: None,
             host: Host {
                 mount,
                 hostname: System::host_name().unwrap_or_else(|_| "本机".into()),
@@ -152,11 +170,24 @@ impl Monitor {
         }
         if let Some(nets) = &mut self.networks {
             nets.refresh(true);
-            h.update_network(nets, elapsed.unwrap_or_default());
+            let amount = h.update_network(nets, elapsed.unwrap_or_default());
+            h.traffic = self.traffic.record(unix_seconds(), amount);
         }
         if let Some(sys) = &mut self.system {
+            // On Linux sysinfo refreshes global CPU counters at the end of a
+            // process scan with CPU enabled. An extra read before a slow scan
+            // would divide a full round of process time by just the scan time.
+            #[cfg(not(target_os = "linux"))]
             sys.refresh_cpu_usage();
             sys.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing()
+                    .without_tasks()
+                    .with_cpu()
+                    .with_memory(),
+            );
             h.cores = sys.cpus().len();
             if h.cpu_model.is_empty()
                 && let Some(cpu) = sys.cpus().first()
@@ -170,14 +201,6 @@ impl Monitor {
             };
             h.mem_total = sys.total_memory();
             h.mem_used = sys.used_memory().min(h.mem_total);
-            sys.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing()
-                    .without_tasks()
-                    .with_cpu()
-                    .with_memory(),
-            );
             h.update_processes(sys);
         }
         if let Some(disk) = &mut self.disk {
@@ -190,6 +213,7 @@ impl Monitor {
         }
         if h.ready {
             let point = Point {
+                previous: false,
                 epoch: unix_seconds(),
                 disk_available: h.disk_total != 0,
                 ram_available: h.mem_total != 0,
@@ -205,6 +229,7 @@ impl Monitor {
             };
             record(&mut self.history, point);
         }
+        self.check_capacity();
         self.snapshot()
     }
 
@@ -218,7 +243,8 @@ impl Monitor {
 }
 
 impl Host {
-    fn update_network(&mut self, nets: &Networks, elapsed: Duration) {
+    fn update_network(&mut self, nets: &Networks, elapsed: Duration) -> Count {
+        self.interfaces.clear();
         self.net_available = false;
         self.rx_total = 0;
         self.tx_total = 0;
@@ -228,6 +254,15 @@ impl Host {
                 continue;
             }
             self.net_available = true;
+            if self.interfaces.len() < 256 {
+                self.interfaces.push(Interface {
+                    name: name.to_string_lossy().into_owned(),
+                    rx: rate(net.received(), elapsed),
+                    tx: rate(net.transmitted(), elapsed),
+                    rx_total: net.total_received(),
+                    tx_total: net.total_transmitted(),
+                });
+            }
             self.rx_total = self.rx_total.saturating_add(net.total_received());
             self.tx_total = self.tx_total.saturating_add(net.total_transmitted());
             // sysinfo tracks deltas per interface, including new and reset counters.
@@ -236,6 +271,16 @@ impl Host {
         }
         self.rx = rate(rx, elapsed);
         self.tx = rate(tx, elapsed);
+        self.interfaces.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Count {
+            rx,
+            tx,
+            elapsed: if self.net_available {
+                elapsed
+            } else {
+                Duration::ZERO
+            },
+        }
     }
 
     fn update_processes(&mut self, sys: &System) {
@@ -261,9 +306,10 @@ impl Host {
         };
         if processes.len() > TOP {
             processes.select_nth_unstable_by(TOP, order);
-            processes.truncate(TOP);
         }
-        processes.sort_unstable_by(order);
+        // The overview needs only the top five. Sort the full list on demand.
+        let count = processes.len().min(TOP);
+        processes[..count].sort_unstable_by(order);
         self.processes = processes
             .into_iter()
             .map(|p| Process {
@@ -286,6 +332,9 @@ pub fn unix_seconds() -> u64 {
 fn record(history: &mut VecDeque<Point>, point: Point) {
     if history.back().is_some_and(|p| p.epoch > point.epoch) {
         history.clear();
+    }
+    if history.back().is_some_and(|p| p.epoch == point.epoch) {
+        history.pop_back();
     }
     while history.len() >= HISTORY
         || history

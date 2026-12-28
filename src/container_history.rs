@@ -10,21 +10,68 @@ use bollard::{
 use futures_util::{StreamExt, TryStreamExt, stream};
 use std::{
     collections::HashMap,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-use tokio::time::timeout;
+use tokio::time::{Instant as Deadline, timeout, timeout_at};
 
 const LIMIT: usize = 12;
 const PARALLEL: usize = 4;
+// Leave room for a complete stats wave on slow engines, without overlapping
+// the next 15-second cycle. Only one list request is in flight.
+const LIST_BUDGET: Duration = Duration::from_secs(12);
+const SAMPLE_BUDGET: Duration = Duration::from_secs(14);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ListIssue {
+    Timeout,
+    Unavailable,
+}
 
 #[derive(Clone, Default)]
 pub struct Sample {
     pub epoch: u64,
     pub entries: Vec<Entry>,
+    pub counts: Counts,
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Counts {
+    pub total: usize,
+    pub running: usize,
+    pub attention: usize,
+    pub first: Option<(String, String, &'static str)>,
+}
+impl Counts {
+    pub fn observe(&mut self, id: &str, name: &str, state: &str, status: &str) {
+        self.total += 1;
+        self.running += usize::from(state == "running");
+        let (reason, problem) = crate::model::container_state(state, status);
+        if problem {
+            self.attention += 1;
+            if self.first.is_none() && id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                self.first = Some((id.to_owned(), name.chars().take(64).collect(), reason));
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatsIssue {
+    Timeout,
+    Unavailable,
+}
+impl StatsIssue {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Timeout => "统计超时",
+            Self::Unavailable => "统计不可用",
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 pub struct Entry {
+    pub issue: Option<StatsIssue>,
     pub id: String,
     pub name: String,
     pub cpu: Option<f64>,
@@ -96,29 +143,43 @@ impl Collector {
         Self::default()
     }
 
-    pub async fn sample(&mut self) -> Result<Sample, String> {
-        let result = timeout(Duration::from_secs(8), self.poll())
-            .await
-            .unwrap_or_else(|_| Err("Docker 采样超时。".into()));
-        if result.is_err() {
-            // Renegotiate after a daemon restart and warm up fresh counters.
-            *self = Self::new();
-        }
-        result
+    pub async fn sample(&mut self) -> Result<Sample, ListIssue> {
+        self.sample_with_budget(LIST_BUDGET).await
     }
 
-    async fn poll(&mut self) -> Result<Sample, String> {
-        if self.engine.is_none() {
-            self.engine = Some(Engine::connect().await?);
-        }
-        let docker = &self.engine.as_ref().unwrap().0;
-        let options = ListContainersOptionsBuilder::new()
-            .filters(&HashMap::from([("status", vec!["running"])]))
-            .build();
-        let active = docker
-            .list_containers(Some(options))
+    async fn sample_with_budget(&mut self, budget: Duration) -> Result<Sample, ListIssue> {
+        let deadline = Deadline::now() + SAMPLE_BUDGET;
+        // Only an unavailable list invalidates container states. Keep collected
+        // values even if later requests for individual metrics miss the deadline.
+        let listed = timeout(budget, self.discover())
             .await
-            .map_err(|_| "无法列出正在运行的容器，请检查 Docker 连接和权限。")?;
+            .map_err(|_| ListIssue::Timeout)
+            .and_then(|r| r.map_err(|_| ListIssue::Unavailable));
+        let active = match listed {
+            Ok(rows) => rows,
+            Err(reason) => {
+                *self = Self::new();
+                return Err(reason);
+            }
+        };
+        let epoch = crate::host::unix_seconds();
+        let docker = &self.engine.as_ref().unwrap().0;
+        // Count all states before bounding the more expensive stats requests.
+        let mut counts = Counts::default();
+        for s in &active {
+            counts.observe(
+                s.id.as_deref().unwrap_or_default(),
+                s.names
+                    .as_ref()
+                    .and_then(|v| v.first())
+                    .map_or("未命名", |s| s.trim_start_matches('/')),
+                &s.state
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+                s.status.as_deref().unwrap_or_default(),
+            );
+        }
         let mut targets: Vec<_> = active
             .into_iter()
             .filter_map(|s| {
@@ -141,8 +202,8 @@ impl Collector {
         targets.sort_unstable();
         targets.truncate(LIMIT);
         let mut results = stream::iter(targets)
-            .map(|(name, id)| read(docker, name, id))
-            .buffered(PARALLEL);
+            .map(|(name, id)| read(docker, name, id, deadline))
+            .buffer_unordered(PARALLEL);
         let mut entries = Vec::new();
         let mut next = HashMap::new();
         while let Some((mut entry, current)) = results.next().await {
@@ -159,21 +220,34 @@ impl Collector {
             }
             entries.push(entry);
         }
-        if !entries.is_empty() && next.is_empty() {
-            return Err("未能读取容器资源统计，请检查 Docker 状态和权限。".into());
-        }
+        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         self.previous = next;
         Ok(Sample {
-            epoch: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
+            epoch,
             entries,
+            counts,
         })
+    }
+
+    async fn discover(&mut self) -> Result<Vec<bollard::models::ContainerSummary>, String> {
+        if self.engine.is_none() {
+            self.engine = Some(Engine::connect().await?);
+        }
+        let docker = &self.engine.as_ref().unwrap().0;
+        let options = ListContainersOptionsBuilder::new().all(true).build();
+        docker
+            .list_containers(Some(options))
+            .await
+            .map_err(|_| "无法列出容器，请检查 Docker 连接和权限。".to_owned())
     }
 }
 
-async fn read(docker: &Docker, name: String, id: String) -> (Entry, Option<Counters>) {
+async fn read(
+    docker: &Docker,
+    name: String,
+    id: String,
+    deadline: Deadline,
+) -> (Entry, Option<Counters>) {
     let mut entry = Entry {
         id,
         name,
@@ -183,14 +257,31 @@ async fn read(docker: &Docker, name: String, id: String) -> (Entry, Option<Count
         .stream(false)
         .one_shot(true)
         .build();
-    let response = timeout(
-        Duration::from_secs(2),
+    let now = Deadline::now();
+    if now >= deadline {
+        entry.issue = Some(StatsIssue::Timeout);
+        return (entry, None);
+    }
+    let response = timeout_at(
+        deadline.min(now + Duration::from_secs(2)),
         docker.stats(&entry.id, Some(query)).try_next(),
     )
     .await;
     let Ok(Ok(Some(stats))) = response else {
+        entry.issue = Some(if response.is_err() {
+            StatsIssue::Timeout
+        } else {
+            StatsIssue::Unavailable
+        });
         return (entry, None);
     };
+    if stats.cpu_stats.is_none()
+        && stats.memory_stats.is_none()
+        && stats.networks.as_ref().is_none_or(HashMap::is_empty)
+    {
+        entry.issue = Some(StatsIssue::Unavailable);
+        return (entry, None);
+    }
     entry.memory = stats.memory_stats.as_ref().and_then(memory_bytes);
     let counters = Counters {
         at: Instant::now(),
@@ -204,6 +295,112 @@ async fn read(docker: &Docker, name: String, id: String) -> (Entry, Option<Count
 mod tests {
     use super::*;
     use bollard::models::ContainerCpuUsage;
+
+    #[tokio::test]
+    async fn a_list_stays_current_when_some_or_all_counters_fail() {
+        use axum::{
+            Router,
+            extract::State,
+            http::{StatusCode, Uri},
+        };
+        use serde_json::json;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU8, Ordering},
+        };
+        async fn fake(State(phase): State<Arc<AtomicU8>>, uri: Uri) -> (StatusCode, String) {
+            let phase = phase.load(Ordering::SeqCst);
+            let err = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"message":"private-error"}"#.into(),
+            );
+            if uri.path().ends_with("/containers/json") && phase == 4 {
+                std::future::pending::<()>().await;
+            }
+            if uri.path().ends_with("/containers/json") && phase != 3 {
+                let all: Vec<_> = (1..=13)
+                    .rev()
+                    .map(|n| {
+                        json!({
+                            "Id":format!("{n:064x}"),"Names":[format!("/demo-{n:02}")],
+                            "State":"running","Status":"Up 5 seconds"
+                        })
+                    })
+                    .collect();
+                return (StatusCode::OK, serde_json::to_string(&all).unwrap());
+            }
+            if uri.path().ends_with("/stats")
+                && (phase == 0 || phase == 1 && !uri.path().contains(&format!("{:064x}", 1)))
+            {
+                return (StatusCode::OK,r#"{"memory_stats":{"usage":42},"networks":{"eth0":{"rx_bytes":100,"tx_bytes":300}}}"#.into());
+            }
+            err
+        }
+        let phase = Arc::new(AtomicU8::new(0));
+        let router = Router::new().fallback(fake).with_state(phase.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = Docker::connect_with_http(&addr, 3, bollard::API_DEFAULT_VERSION).unwrap();
+        let (expired, counters) =
+            read(&client, "slow".into(), "b".repeat(64), Deadline::now()).await;
+        assert_eq!(expired.issue, Some(StatsIssue::Timeout));
+        assert!(counters.is_none());
+        let mut collector = Collector {
+            engine: Some(Engine(client)),
+            ..Default::default()
+        };
+        let healthy = collector.sample().await.unwrap();
+        assert_eq!(healthy.entries.len(), 12);
+        assert_eq!(healthy.counts.running, 13);
+        assert!(
+            healthy
+                .entries
+                .iter()
+                .all(|e| e.memory == Some(42) && e.issue.is_none())
+        );
+        phase.store(1, Ordering::SeqCst);
+        let partial = collector.sample().await.unwrap();
+        assert_eq!(partial.entries[0].name, "demo-01");
+        assert_eq!(partial.entries[0].issue, Some(StatsIssue::Unavailable));
+        assert_eq!(partial.entries[0].memory, None);
+        assert!(
+            partial.entries[1..]
+                .iter()
+                .all(|e| e.network == Some(0) && e.issue.is_none())
+        );
+        phase.store(2, Ordering::SeqCst);
+        let stats_down = collector.sample().await.unwrap();
+        assert_eq!(stats_down.counts.running, 13);
+        assert!(
+            stats_down
+                .entries
+                .iter()
+                .all(|e| e.issue.is_some() && e.memory.is_none() && e.network.is_none())
+        );
+        assert!(collector.previous.is_empty());
+        phase.store(0, Ordering::SeqCst);
+        let recovered = collector.sample().await.unwrap();
+        assert!(
+            recovered
+                .entries
+                .iter()
+                .all(|e| e.issue.is_none() && e.memory == Some(42) && e.network.is_none())
+        );
+        phase.store(3, Ordering::SeqCst);
+        let error = collector.sample().await.err().unwrap();
+        assert_eq!(error, ListIssue::Unavailable);
+        assert!(collector.previous.is_empty() && collector.engine.is_none());
+        phase.store(4, Ordering::SeqCst);
+        let client = Docker::connect_with_http(&addr, 3, bollard::API_DEFAULT_VERSION).unwrap();
+        collector.engine = Some(Engine(client));
+        let delayed = collector
+            .sample_with_budget(Duration::from_millis(30))
+            .await;
+        assert_eq!(delayed.err(), Some(ListIssue::Timeout));
+        assert!(collector.engine.is_none());
+        server.abort();
+    }
 
     #[test]
     fn cpu_handles_multiple_cores_idle_and_counter_resets() {

@@ -8,6 +8,8 @@ use maud::{DOCTYPE, Html as Markup, html};
 
 pub fn icon(key: &str) -> Markup {
     let path = match key {
+        "folder" => "M3 5h7l2 2h9v13H3zM3 10h18",
+        "file" => "M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4",
         "search" => "M17 10A7 7 0 1 1 3 10a7 7 0 0 1 14 0Zm-2 5 6 6",
         "close" => "m5 5 14 14M5 19 19 5",
         "monitor" => "M4 3h16a2 2 0 0 1 2 2v11H2V5a2 2 0 0 1 2-2Zm8 13v5m-5 0h10",
@@ -33,6 +35,7 @@ pub fn icon(key: &str) -> Markup {
         }
         "rss" => "M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10M6 18a1 1 0 1 1-2 0 1 1 0 1 1 2 0",
         "refresh" => "M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5",
+        "check" => "m4 12 5 5L20 6",
         "clock" => "M21.5 12A9.5 9.5 0 1 1 2.5 12a9.5 9.5 0 1 1 19 0M12 7v5l3 2",
         "pause" => "M8 5v14m8-14v14",
         "play" => "M6 4l13 8-13 8z",
@@ -66,7 +69,7 @@ fn doc(title: &str, refresh: Option<u8>, body: Markup) -> Html<String> {
                     @if let Some(seconds)=refresh {meta http-equiv="refresh" content=(seconds);}
                     title {(title)" · Perch"}
                     link rel="icon" href="/mark.svg";
-                    link rel="stylesheet" href="/style.css?v=2";
+                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION")));
                 }
                 body {(body)}
             }
@@ -78,7 +81,7 @@ fn doc(title: &str, refresh: Option<u8>, body: Markup) -> Html<String> {
 pub fn page(demo: bool, section: &str, title: &str, live: bool, content: Markup) -> Html<String> {
     layout(demo, section, title, live.then_some(30), content)
 }
-fn layout(
+pub(crate) fn layout(
     demo: bool,
     section: &str,
     title: &str,
@@ -96,15 +99,19 @@ fn layout(
         html! {
             header.wrap.panel.top {
                 (brand())
-                form.find action="/search" method="get" role="search"{
-                    button title="搜索主机、指标和容器" aria-label="搜索"{(icon("search"))}
-                    input name="q" type="search" placeholder="搜索…" aria-label="搜索主机、指标和容器" maxlength="64";
+                @if section!="search" {
+                    form.find action="/search" method="get" role="search"{
+                        button title="搜索功能、指标、进程或容器" aria-label="搜索"{(icon("search"))}
+                        input name="q" type="search" placeholder="搜索…" aria-label="搜索功能、指标、进程或容器" maxlength="64";
+                    }
                 }
                 nav aria-label="主菜单"{
                     @if demo {span.demo title="仅使用模拟数据，不连接真实 Docker"{"演示模式"}}
-                    a.tool.mobile-search href="/search" title="搜索" aria-label="搜索"{(icon("search"))}
+                    a.tool.manage.selected[section=="search"] href="/search" title="管理与搜索" aria-label="管理与搜索"{(icon("home")) "管理"}
                     a.tool.selected[section=="systems"] href="/systems" title="主机列表" aria-label="主机列表"{(icon("server"))}
-                    a.tool.selected[section=="server"] href="/system" title="系统信息" aria-label="系统信息"{(icon("monitor"))}
+                    a.tool.selected[section=="server"] href="/system" title="系统管理" aria-label="系统管理"{(icon("monitor"))}
+                    a.tool.selected[section=="files"] href="/files" title="文件管理" aria-label="文件管理"{(icon("folder"))}
+                    a.tool.selected[section=="sites"] href="/sites" title="网站管理" aria-label="网站管理"{(icon("web"))}
                     a.tool.selected[section=="box"] href="/docker" title="Docker 管理" aria-label="Docker 管理"{(icon("box"))}
                     form method="post" action="/theme"{
                         button.tool title=(theme) aria-label=(theme){(icon(if light(){"moon"}else{"sun"}))}
@@ -158,13 +165,29 @@ pub fn size(n: u64) -> String {
         format!("{value:.1} {suffix}")
     }
 }
-fn uptime(t: u64) -> String {
+pub(crate) fn uptime(t: u64) -> String {
     match t {
         0 => "暂不可用".into(),
         1..=59 => format!("{t} 秒"),
-        60..=86399 => format!("{} 小时 {} 分钟", t / 3600, t % 3600 / 60),
+        60..=3599 => format!("{} 分钟", t / 60),
+        3600..=86399 => format!("{} 小时 {} 分钟", t / 3600, t % 3600 / 60),
         _ => format!("{} 天 {} 小时", t / 86400, t % 86400 / 3600),
     }
+}
+pub(crate) fn date(epoch: u64) -> String {
+    i64::try_from(epoch)
+        .ok()
+        .and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok())
+        .map(|dt| {
+            format!(
+                "{} {:02}:{:02}:{:02} UTC",
+                dt.date(),
+                dt.hour(),
+                dt.minute(),
+                dt.second()
+            )
+        })
+        .unwrap_or_else(|| "时间未知".into())
 }
 pub fn clock(sec: u64) -> String {
     format!(
@@ -177,21 +200,51 @@ pub fn clock(sec: u64) -> String {
 fn percent(used: u64, total: u64) -> Option<f32> {
     (total != 0).then(|| 100. * used as f32 / total as f32)
 }
-fn warning(h: &Host) -> Option<String> {
-    if percent(h.disk_used, h.disk_total).is_some_and(|p| p >= 90.) {
-        return Some(format!(
-            "系统盘仅剩 {}，请检查日志、备份和未使用的文件。",
-            size(h.disk_total.saturating_sub(h.disk_used))
-        ));
+#[derive(Debug, PartialEq)]
+pub(crate) struct Warning {
+    pub(crate) text: String,
+    pub(crate) link: &'static str,
+    label: &'static str,
+}
+pub(crate) fn warning(h: &Host, limits: crate::notify::Limits) -> Option<Warning> {
+    if percent(h.disk_used, h.disk_total).is_some_and(|p| p >= f32::from(limits.disk)) {
+        return Some(Warning {
+            text: format!(
+                "系统盘使用率达到 {}%，剩余 {}。请检查日志、备份和未使用的文件。",
+                limits.disk,
+                size(h.disk_total.saturating_sub(h.disk_used))
+            ),
+            link: "/system/storage",
+            label: "分析磁盘",
+        });
     }
-    let sustained = |metric: fn(&Point) -> f32| {
-        h.history.len() >= 11 && h.history.iter().rev().take(11).all(|p| metric(p) >= 90.)
+    let sustained = |metric: fn(&Point) -> f32, limit: u8| {
+        h.history.len() >= 11
+            && h.history
+                .iter()
+                .rev()
+                .take(11)
+                .all(|p| !p.previous && metric(p) >= f32::from(limit))
+            && h.history[h.history.len() - 11..]
+                .windows(2)
+                .all(|w| w[1].epoch.saturating_sub(w[0].epoch) <= 10)
     };
-    if sustained(|p| p.memory) {
-        return Some("内存占用连续 30 秒达到 90% 以上，请检查占用较高的进程。".into());
+    if sustained(|p| p.memory, limits.memory) {
+        return Some(Warning {
+            text: format!(
+                "内存占用连续 30 秒达到 {}% 以上，请检查占用较高的进程。",
+                limits.memory
+            ),
+            link: "/system/processes?sort=memory",
+            label: "查看进程",
+        });
     }
-    if sustained(|p| p.cpu) {
-        return Some("CPU 占用连续 30 秒达到 90% 以上，请检查下方进程列表。".into());
+    if sustained(|p| p.cpu, limits.cpu) {
+        return Some(Warning {
+            text: format!("CPU 占用连续 30 秒达到 {}% 以上。", limits.cpu),
+            link: "/system/processes",
+            label: "查看进程",
+        });
     }
     None
 }
@@ -234,20 +287,79 @@ impl Options {
         self.href(self.minutes(), self.single(), self.paused(), with_filter)
     }
 }
-fn status(view: &Reading) -> Markup {
+fn status(view: &Reading, limits: crate::notify::Limits) -> Markup {
     let h = &view.host;
     let text = if view.sampled.elapsed().as_secs() > 10 {
         "数据过期"
-    } else if warning(h).is_some() {
+    } else if warning(h, limits).is_some() {
         "需要关注"
     } else if !h.ready {
         "采样中"
     } else if h.cores == 0 || h.disk_total == 0 || h.mem_total == 0 || !h.net_available {
         "部分数据缺失"
     } else {
-        "运行正常"
+        "主机资源正常"
     };
-    html! {span.status.caution[text!="运行正常"]{i{}(text)}}
+    html! {span.status.caution[text!="主机资源正常"]{i{}(text)}}
+}
+fn container_status(data: &History, now: u64) -> Markup {
+    let Some(sample) = data.samples.back() else {
+        return html! {};
+    };
+    if data.latest(now).is_none() {
+        return html! {a href="/docker" {(icon("box"))"容器状态未知"}};
+    }
+    let c = &sample.counts;
+    html! {
+        a href="/docker" title="查看全部容器，运行状态不代表网站可用"{
+            (icon("box")) "容器 " (c.running) "/" (c.total) " 运行中"
+        }
+        @if let Some((id,name,reason))=&c.first {
+            a.status.caution href=(format!("/docker/c/{id}?tab=logs")) title="查看容器日志" {
+                i{} span.taskname{ (name) " " (reason) @if c.attention>1 {" · 共 " (c.attention) " 项需关注"} }
+            }
+        }
+    }
+}
+fn sampling_note(data: &History, now: u64, show_link: bool) -> Markup {
+    use crate::container_history::ListIssue;
+    if data.latest(now).is_none() {
+        if data.samples.is_empty() && data.error != Some(ListIssue::Timeout) {
+            return html! {};
+        }
+        return html! { div.warn{(icon("alert"))
+            span{
+                "Docker 采样中断。"
+                @match data.error {
+                    Some(ListIssue::Timeout) => {"读取容器列表超时，将自动重试。"}
+                    Some(ListIssue::Unavailable) => {"未能读取容器列表，请检查 Docker 服务和权限。"}
+                    None => {"容器列表已过期。"}
+                }
+                @if let Some(last)=data.samples.back() {"上次获取于 "(date(last.epoch))"。旧图表仅供参考。"}
+            }
+            a.more href="/docker"{"检查 Docker"(icon("right"))}
+        }};
+    }
+    let Some(last) = data.samples.back() else {
+        return html! {};
+    };
+    let failed = last.entries.iter().filter(|e| e.issue.is_some()).count();
+    if failed == 0 {
+        return html! {};
+    }
+    let slow = last
+        .entries
+        .iter()
+        .filter(|e| matches!(e.issue, Some(crate::container_history::StatsIssue::Timeout)))
+        .count();
+    html! {
+        div.warn{
+            (icon("alert"))
+            span{"容器状态已更新，"(failed)" / "(last.entries.len())" 个容器缺少资源统计。"
+                @if slow>0{(slow)" 个超时。"}"下次采样时重试。"}
+            @if show_link {a.more href="/systems"{"查看明细"(icon("right"))}}
+        }
+    }
 }
 fn time_name(n: usize) -> String {
     if n == 60 {
@@ -280,18 +392,30 @@ fn tools(opt: &Options) -> Markup {
         a.control.square.layout href=(opt.href(opt.minutes(),!opt.single(),opt.paused(),true)) title=(layout) aria-label=(layout){(icon(if opt.single(){"home"}else{"one"}))}
     }}
 }
-pub fn dashboard(view: &Reading, data: &History, demo: bool, opt: Options) -> Html<String> {
+pub fn dashboard(
+    view: &Reading,
+    data: &History,
+    demo: bool,
+    opt: Options,
+    health: Markup,
+    limits: crate::notify::Limits,
+) -> Html<String> {
     let h = &view.host;
     let old = view.sampled.elapsed().as_secs() > 10;
     let alert = if old {
-        Some("采样中断，当前显示上一次的数据。请检查面板进程。".into())
+        Some(Warning {
+            text: "采样中断，当前显示上一次的数据。请检查面板进程。".into(),
+            link: "/system/logs?scope=user&unit=perch-panel.service",
+            label: "查看面板日志",
+        })
     } else {
-        warning(h)
+        warning(h, limits)
     };
     let now = clock(view.epoch);
+    let current = crate::host::unix_seconds();
     let refresh = if opt.paused() {
         None
-    } else if h.history.len() < 2 && !old {
+    } else if (!h.ready || h.history.len() < 2) && !old {
         Some(3)
     } else {
         Some(30)
@@ -306,7 +430,8 @@ pub fn dashboard(view: &Reading, data: &History, demo: bool, opt: Options) -> Ht
                 div.host-info{
                     h1{(&h.hostname) @if opt.paused(){span.frozen{"已暂停 · "(&now)}}}
                     div.details{
-                        (status(view))
+                        (status(view,limits))
+                        (container_status(data,current))
                         a href="/system" title="系统信息"{(icon("monitor"))(&h.os)}
                         span{(icon("clock"))(uptime(h.uptime))}
                         span.kernel{(icon("kernel"))(&h.kernel)}
@@ -315,7 +440,11 @@ pub fn dashboard(view: &Reading, data: &History, demo: bool, opt: Options) -> Ht
                 }
                 (tools(&opt))
             }
-            @if let Some(msg)=alert{div.warn{(icon("alert"))(msg)}}
+            @if let Some(alert)=alert{
+                div.warn{(icon("alert"))(alert.text) a.more href=(alert.link){(alert.label)(icon("right"))}}
+            }
+            (health)
+            (sampling_note(data,current,true))
             (charts::grid(view,data,&opt))
             footer{
                 span{"最近采样 " (now)}
@@ -328,13 +457,13 @@ pub fn dashboard(view: &Reading, data: &History, demo: bool, opt: Options) -> Ht
 
 pub fn processes(h: &Host) -> Markup {
     html! {section.panel.tasks id="processes"{
-        div.row{h2{"活跃进程"}span.muted{"共 "(h.process_count)" 个"}}
+        div.row{h2{"活跃进程"}a.back.muted href="/system/processes"{"全部 "(h.process_count)" 个"(icon("right"))}}
         table{
             thead{tr{th{"进程名"}th{"PID"}th{"CPU "(icon("down"))}th{"内存"}}}
             tbody{
-                @for proc in &h.processes{
+                @for proc in h.processes.iter().take(5){
                     tr{
-                        td title=(&proc.name){span.taskname{(&proc.name)}}
+                        td title=(&proc.name){a.taskname.process-link href=(format!("/system/processes/{}",proc.pid)){(&proc.name)}}
                         td{(proc.pid)}
                         td{@if h.ready{(format!("{:.1}%",proc.cpu))}@else{"—"}}
                         td{(size(proc.memory))}
@@ -356,8 +485,14 @@ fn usage(value: Option<f32>) -> Markup {
         }@else{"—"}
     }
 }
-pub fn systems(view: &Reading, data: &History, demo: bool) -> Html<String> {
+pub fn systems(
+    view: &Reading,
+    data: &History,
+    demo: bool,
+    limits: crate::notify::Limits,
+) -> Html<String> {
     let h = &view.host;
+    let now = crate::host::unix_seconds();
     page(
         demo,
         "systems",
@@ -376,7 +511,7 @@ pub fn systems(view: &Reading, data: &History, demo: bool) -> Html<String> {
                         }
                     }
                     a.fleet-row href="/"{
-                        div{b{(&h.hostname)} (status(view))}
+                        div{b{(&h.hostname)} (status(view,limits))}
                         div{small{"CPU"}(usage((h.ready&&h.cores>0).then_some(h.cpu)))}
                         div{small{"内存"}(usage(percent(h.mem_used,h.mem_total)))}
                         div{small{"磁盘"}(usage(percent(h.disk_used,h.disk_total)))}
@@ -386,7 +521,8 @@ pub fn systems(view: &Reading, data: &History, demo: bool) -> Html<String> {
                     }
                 }
             }
-            @if let Some(s)=data.samples.back().filter(|s|data.error.is_none()&&!s.entries.is_empty()){
+            (sampling_note(data,now,false))
+            @if let Some(s)=data.latest(now).filter(|s|!s.entries.is_empty()){
                 section.panel.fleet{
                     div.row{
                         div{h2{"运行中的容器"}p.muted{"按名称显示最多 12 个容器，资源占比按整机容量计算。"}}
@@ -400,7 +536,7 @@ pub fn systems(view: &Reading, data: &History, demo: bool) -> Html<String> {
                         }
                         @for c in &s.entries{
                             a.fleet-row.containers href=(format!("/docker/c/{}",c.id)){
-                                div{span.status{i{}(&c.name)}}
+                                div{span.status.caution[c.issue.is_some()]{i{}(&c.name) @if let Some(issue)=c.issue{" · "(issue.label())}}}
                                 div{small{"CPU"}(usage(c.cpu.filter(|_|h.cores>0).map(|v|v as f32/h.cores as f32)))}
                                 div{small{"内存"}(usage(c.memory.and_then(|n|percent(n,h.mem_total))))}
                                 div{small{"内存用量"}(c.memory.map_or("—".into(),size))}
@@ -440,11 +576,12 @@ pub fn system(view: &Reading, demo: bool) -> Html<String> {
         false,
         html! {
             div.row.title{h1{"系统信息"}a.control href="/system"{(icon("refresh")) "刷新"}}
+            (crate::ops::tabs(""))
             div.columns {
                 section.panel{h2{"主机"}dl{
                     (pair("名称",&h.hostname))(pair("操作系统",&h.os))(pair("内核",&h.kernel))
                     (pair("架构",&h.arch))(pair("运行时长",uptime(h.uptime)))(pair("采样时间",clock(view.epoch)))
-                }}
+                }a.more href="/system/maintenance"{(icon("refresh"))"系统维护与更新预览"}}
                 section.panel{h2{"硬件与负载"}dl{
                     (pair("处理器",if h.cpu_model.is_empty(){"—"}else{&h.cpu_model}))
                     (pair("逻辑核心",h.cores))
@@ -454,10 +591,15 @@ pub fn system(view: &Reading, demo: bool) -> Html<String> {
                 }}
                 section.panel {h2{"累计网络流量"}dl{
                     (pair("已接收",total(h.rx_total)))(pair("已发送",total(h.tx_total)))
-                }p.muted{"按当前网卡计数，排除回环和常见 Docker 虚拟接口。网卡重建或主机重启可能导致计数重置。"}}
+                }p.muted{"按当前网卡计数，排除回环和常见 Docker 虚拟接口。网卡重建或主机重启可能导致计数重置。"}a.more href="/system/network"{(icon("network"))"端口与分时流量"}}
                 section.panel {h2{"面板"}dl{
                     (pair("版本",env!("CARGO_PKG_VERSION")))(pair("数据来源",if demo{"模拟主机"}else{"本机"}))
-                    (pair("历史记录","仅在内存保留近 1 小时"))
+                    (pair("趋势图","近 1 小时 · 保存情况见面板管理"))
+                }div.buttons.os-actions{
+                    a.control href="/system/panel"{(icon("monitor"))"面板管理"}
+                    a.control href="/system/access"{(icon("lock"))"登录与安全"}
+                    a.control href="/backups"{(icon("disk"))"备份恢复"}
+                    a.control href="/notifications"{(icon("alert"))"消息通知"}
                 }}
             }
         },
@@ -467,6 +609,85 @@ pub fn system(view: &Reading, demo: bool) -> Html<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn container_summary_includes_stops_beyond_chart_limit_and_expires() {
+        use crate::container_history::Sample;
+        let mut sample = Sample {
+            epoch: 42,
+            ..Default::default()
+        };
+        let id = "a".repeat(64);
+        for n in 0..14 {
+            sample
+                .counts
+                .observe(&id, &format!("app-{n}"), "running", "Up 5 seconds");
+        }
+        sample
+            .counts
+            .observe(&id, "batch", "exited", "Exited (0) 1 minute ago");
+        sample
+            .counts
+            .observe(&id, "<worker>", "exited", "Exited (2) 2 seconds ago");
+        sample
+            .counts
+            .observe(&id, "proxy", "running", "Up 30 seconds (unhealthy)");
+        let mut data = History::default();
+        data.samples.push_back(sample);
+        let current = container_status(&data, 43).into_string();
+        assert!(current.contains("15/17 运行中"));
+        assert!(current.contains("&lt;worker&gt; 异常退出"));
+        assert!(current.contains("共 2 项需关注"));
+        assert!(current.contains("?tab=logs"));
+        assert!(
+            container_status(&data, 100)
+                .into_string()
+                .contains("状态未知")
+        );
+        data.error = Some(crate::container_history::ListIssue::Unavailable);
+        assert!(!container_status(&data, 43).into_string().contains("运行中"));
+    }
+    #[test]
+    fn unavailable_metrics_and_an_expired_list_have_separate_messages() {
+        use crate::container_history::{Entry, Sample, StatsIssue};
+        let mut data = History::default();
+        assert!(sampling_note(&data, 100, true).into_string().is_empty());
+        data.samples.push_back(Sample {
+            epoch: 100,
+            entries: vec![
+                Entry {
+                    issue: Some(StatsIssue::Timeout),
+                    ..Default::default()
+                },
+                Entry::default(),
+            ],
+            ..Default::default()
+        });
+        let partial = sampling_note(&data, 145, true).into_string();
+        assert!(
+            partial.contains("1 / 2") && partial.contains("超时") && partial.contains("查看明细")
+        );
+        assert!(
+            !sampling_note(&data, 145, false)
+                .into_string()
+                .contains("查看明细")
+        );
+        let expired = sampling_note(&data, 146, true).into_string();
+        assert!(expired.contains("Docker 采样中断") && !expired.contains("状态已更新"));
+        data.error = Some(crate::container_history::ListIssue::Unavailable);
+        let failure = sampling_note(&data, 101, true).into_string();
+        assert!(failure.contains("Docker 采样中断") && failure.contains("服务和权限"));
+        data.error = Some(crate::container_history::ListIssue::Timeout);
+        assert!(
+            sampling_note(&data, 101, true)
+                .into_string()
+                .contains("列表超时")
+        );
+        data.samples.clear();
+        let first = sampling_note(&data, 101, true).into_string();
+        assert!(first.contains("列表超时") && !first.contains("上次获取"));
+        data.error = Some(crate::container_history::ListIssue::Unavailable);
+        assert!(sampling_note(&data, 101, true).into_string().is_empty());
+    }
     #[test]
     fn spikes_are_not_sustained_pressure() {
         let mut h = Host {
@@ -479,14 +700,24 @@ mod tests {
             ],
             ..Default::default()
         };
-        assert_eq!(warning(&h), None);
+        assert_eq!(warning(&h, Default::default()), None);
         h.history.push(h.history[0]);
-        assert!(warning(&h).unwrap().contains("CPU"));
+        assert!(
+            warning(&h, Default::default())
+                .unwrap()
+                .text
+                .contains("CPU")
+        );
         h.history.push(Point::default());
-        assert_eq!(warning(&h), None);
+        assert_eq!(warning(&h, Default::default()), None);
         h.disk_total = 100;
         h.disk_used = 91;
-        assert!(warning(&h).unwrap().contains("9 B"));
+        assert!(
+            warning(&h, Default::default())
+                .unwrap()
+                .text
+                .contains("9 B")
+        );
     }
     #[test]
     fn missing_values_are_distinct_from_zero() {

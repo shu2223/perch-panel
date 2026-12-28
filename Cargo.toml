@@ -1,6 +1,6 @@
 [package]
 name = "perch-panel"
-version = "0.2.1"
+version = "0.19.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -8,17 +8,34 @@ license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/shu2223/perch-panel"
 description = "A minimal browser-based Linux host dashboard with optional local Docker management"
 
+[features]
+desktop-demo = ["dep:windows-sys"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", optional = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query"] }
+tar = {version="0.4.47",default-features=false}
+sha2 = "0.10.9"
+subtle = "2.6.1"
+time = {version="0.3", default-features=false}
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "multipart"] }
 bollard = { version = "0.22.0", default-features = false, features = ["pipe"] }
 futures-util = { version = "0.3", default-features = false }
 form_urlencoded = "1.2"
+flate2 = {version = "1", default-features = false, features = ["rust_backend"]}
+zip = {version = "8.6", default-features = false, features = ["deflate-flate2"]}
 maud = "0.28"
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+saphyr-parser = "0.5.0"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
-tokio = { version = "1", features = ["rt", "macros", "time", "net", "sync"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "net", "sync", "process", "io-util", "signal"] }
 tower-http = { version = "0.6", features = ["compression-gzip"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
 
 [profile.release]
 opt-level = "s"

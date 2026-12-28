@@ -1,0 +1,17 @@
+[Unit]
+Description=Perch dedicated web proxy
+After=network.target
+
+[Service]
+Type=simple
+Environment=XDG_DATA_HOME=%h/.perch-sites/data
+Environment=XDG_CONFIG_HOME=%h/.perch-sites/config
+WorkingDirectory=%h/.perch-sites
+ExecStart=/usr/bin/caddy run --config %h/.perch-sites/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

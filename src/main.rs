@@ -2,12 +2,20 @@ mod auth;
 mod charts;
 mod container_history;
 mod demo;
+#[cfg(all(windows, feature = "desktop-demo"))]
+mod desktop_demo;
 mod docker;
 mod engine;
+mod files;
 mod history;
 mod host;
+mod jobs;
 mod model;
+mod notify;
+mod ops;
+mod panel;
 mod search;
+mod sites;
 mod ui;
 #[cfg(test)]
 mod web_tests;
@@ -53,28 +61,66 @@ impl Reading {
 }
 /// A node owns both its sampler and deployment target. The browser never chooses a socket.
 struct Node {
+    records: panel::records::Records,
+    metrics: host::metrics::Recorder,
+    control: panel::Control,
+    notices: notify::Notices,
+    sites: sites::Sites,
+    jobs: jobs::Jobs,
+    files: files::Files,
+    ops: Arc<ops::Operations>,
     reading: Arc<RwLock<Reading>>,
     history: Arc<RwLock<History>>,
-    simulation: Option<Mutex<demo::Demo>>,
+    simulation: Option<Arc<Mutex<demo::Demo>>>,
     writes: tokio::sync::Mutex<()>,
 }
 impl Node {
-    fn start(demo: bool) -> Self {
-        let mut monitor = (!demo).then(host::Monitor::new);
-        let mut sample = move |tick| match &mut monitor {
+    fn start(
+        demo: bool,
+        ops: Arc<ops::Operations>,
+        files: files::Files,
+        sites: sites::Sites,
+    ) -> Self {
+        ops.start();
+        let records = panel::records::Records::new(demo);
+        let mut monitor = (!demo).then(|| host::Monitor::resume(&records.metrics));
+        let (metrics, requests) = host::metrics::Recorder::start(records.metrics.clone());
+        let preview = ops.clone();
+        let simulation = demo.then(|| Arc::new(Mutex::new(demo::Demo::default())));
+        let fixtures = simulation.clone();
+        let sample = move |m: &mut Option<host::Monitor>, tick| match m {
             Some(m) => m.sample(),
-            None => demo::host(tick),
+            None => {
+                let mut host = preview.preview_host(tick);
+                if let Some(sim) = &fixtures {
+                    sim.lock().unwrap().filter_processes(&mut host);
+                }
+                host
+            }
         };
-        let reading = Arc::new(RwLock::new(Reading::new(sample(0))));
+        let reading = Arc::new(RwLock::new(Reading::new(sample(&mut monitor, 0))));
         let shared = reading.clone();
+        let observer = ops.clone();
         std::thread::spawn(move || {
             for tick in 1.. {
-                std::thread::sleep(SAMPLE_INTERVAL);
-                let current = Reading::new(sample(tick));
+                let deadline = Instant::now() + SAMPLE_INTERVAL;
+                loop {
+                    match requests.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    {
+                        Ok(reply) => {
+                            if let Some(m) = &monitor {
+                                let _ = reply.send(m.series());
+                            }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                let current = Reading::new(sample(&mut monitor, tick));
+                observer.sample_trends(&current);
                 *shared.write().unwrap() = current;
             }
         });
-        let simulation = demo.then(|| Mutex::new(demo::Demo::default()));
         let history = if let Some(sim) = &simulation {
             Arc::new(RwLock::new(History::preview(
                 &sim.lock().unwrap().snapshot().services,
@@ -82,7 +128,17 @@ impl Node {
         } else {
             History::start()
         };
+        let jobs = jobs::Jobs::resume(&records.jobs);
+        let notices = notify::Notices::resume(demo, &records);
         Self {
+            records,
+            metrics,
+            control: Default::default(),
+            notices,
+            sites,
+            jobs,
+            files,
+            ops,
             reading,
             simulation,
             history,
@@ -130,13 +186,21 @@ async fn home(State(app): State<App>, Query(options): Query<Options>) -> Respons
     app.refresh_preview();
     let view = app.node.reading.read().unwrap();
     let stats = app.node.history.read().unwrap();
-    ui::dashboard(&view, &stats, app.demo(), options).into_response()
+    ui::dashboard(
+        &view,
+        &stats,
+        app.demo(),
+        options,
+        maud::html!{(app.node.ops.health())(ops::http_reminder(&app))(app.node.sites.reminder(app.node.notices.certificate_settings().0))},
+        app.node.notices.limits(),
+    )
+    .into_response()
 }
 async fn systems(State(app): State<App>) -> Response {
     app.refresh_preview();
     let view = app.node.reading.read().unwrap();
     let stats = app.node.history.read().unwrap();
-    ui::systems(&view, &stats, app.demo()).into_response()
+    ui::systems(&view, &stats, app.demo(), app.node.notices.limits()).into_response()
 }
 async fn system(State(app): State<App>) -> Response {
     let view = app.node.reading.read().unwrap();
@@ -179,6 +243,13 @@ fn router(app: App) -> Router {
             get(async || asset("image/svg+xml", include_str!("mark.svg"))),
         )
         .merge(docker::routes())
+        .merge(ops::routes())
+        .merge(files::routes())
+        .merge(jobs::routes())
+        .merge(sites::routes())
+        .merge(notify::routes())
+        .merge(panel::routes())
+        .merge(auth::routes())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(app.clone(), auth::protect))
         .with_state(app)
@@ -186,8 +257,14 @@ fn router(app: App) -> Router {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), String> {
-    let mut demo = false;
-    let mut port = 8787u16;
+    if let Some(result) = panel::command(&env::args().skip(1).collect::<Vec<_>>()) {
+        return result.map_err(str::to_owned);
+    }
+    const DESKTOP: bool = cfg!(all(windows, feature = "desktop-demo"));
+    let mut demo = DESKTOP;
+    #[cfg(all(windows, feature = "desktop-demo"))]
+    let mut browse = true;
+    let mut port = if DESKTOP { 0 } else { 8787u16 };
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -199,20 +276,32 @@ async fn main() -> Result<(), String> {
                     .filter(|&n| n > 0)
                     .ok_or("端口范围为 1–65535")?
             }
-            "--generate-token" => {
+            #[cfg(all(windows, feature = "desktop-demo"))]
+            "--no-browser" => browse = false,
+            "--generate-token" if !DESKTOP => {
                 println!("{}", auth::random_key());
+                return Ok(());
+            }
+            "-h" | "--help" if DESKTOP => {
+                println!(
+                    "Perch 本机演示 [--no-browser] [--port 端口]。仅使用模拟数据，退出后还原。"
+                );
                 return Ok(());
             }
             "-h" | "--help" => {
                 println!(
-                    "perch-panel [--demo] [--port 8787]\nperch-panel --generate-token\nPERCH_TOKEN_FILE  管理密钥文件\nPERCH_ORIGIN      HTTPS 反向代理来源"
+                    "perch-panel [--demo] [--port 8787]\nperch-panel --generate-token | --version\nperch-panel --install [--port 8787] | --adopt | --stage | --recover\nPERCH_TOKEN_FILE  管理密钥文件\nPERCH_ORIGIN      HTTPS 反向代理来源"
                 );
                 return Ok(());
             }
             _ => return Err(format!("不支持的选项 {arg}，可用 --help 查看帮助。")),
         }
     }
-    let origin = env::var("PERCH_ORIGIN").ok();
+    let origin = if DESKTOP {
+        None
+    } else {
+        env::var("PERCH_ORIGIN").ok()
+    };
     if demo && origin.is_some() {
         return Err("演示模式只允许本机访问，请移除 PERCH_ORIGIN。".into());
     }
@@ -232,10 +321,17 @@ async fn main() -> Result<(), String> {
     } else {
         return Err("后台运行需要 PERCH_TOKEN_FILE，避免登录密钥进入日志。".into());
     };
-    let gate = Arc::new(Gate::new(port, token.clone(), origin.clone())?);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| format!("无法监听本机端口 {port}，{e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| "无法确认本机监听地址。")?
+        .port();
+    let gate = Arc::new(Gate::new(port, token.clone(), origin.clone())?);
+    let ops = ops::Operations::new(demo, port)?;
+    let files = files::Files::new(demo)?;
+    let sites = sites::Sites::new(demo, port, origin.as_deref());
     println!(
         "Perch · {}",
         origin.unwrap_or_else(|| format!("http://127.0.0.1:{port}"))
@@ -248,10 +344,45 @@ async fn main() -> Result<(), String> {
     }
     let app = App {
         gate,
-        node: Arc::new(Node::start(demo)),
+        node: Arc::new(Node::start(demo, ops, files, sites)),
         port,
     };
+    app.gate.load_events(&app.node.records.access);
+    panel::startup(&app);
+    app.node.ops.begin_checks(&app);
+    notify::start(&app);
+    sites::start(&app);
+    let node = app.node.clone();
+    #[cfg(all(windows, feature = "desktop-demo"))]
+    {
+        println!("保留这个窗口以继续演示。按 Ctrl+C 或关闭窗口即可退出。");
+        if browse {
+            desktop_demo::open(port);
+        }
+    }
     axum::serve(listener, router(app))
+        .with_graceful_shutdown(shutdown(node))
         .await
         .map_err(|e| e.to_string())
+}
+
+async fn shutdown(node: Arc<Node>) {
+    #[cfg(target_os = "linux")]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! { _=term.recv()=>{}, _=tokio::signal::ctrl_c()=>{} }
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = tokio::signal::ctrl_c().await;
+    node.control
+        .restarting
+        .store(true, std::sync::atomic::Ordering::Release);
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(node.metrics.flush(), node.notices.flush(&node.records));
+    })
+    .await;
 }
