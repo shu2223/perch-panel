@@ -1,15 +1,16 @@
-//! Read a single bounded document for comparison only. Never expand aliases, tags,
+//! Read a single bounded document for Compose comparisons and Kubernetes manifests. Never expand aliases, tags,
 //! environment variables or files. Parser errors may contain user input, so keep them private.
 use saphyr_parser::{Event, ParseOptions, Parser, ScalarStyle, StrInput};
 use serde_json::{Map, Value};
 
-pub(super) const MAX: usize = 64 * 1024;
+pub(crate) const MAX: usize = 64 * 1024;
 const INVALID: &str = "无法读取配置。请检查缩进和语法，只提交一个 YAML 或 JSON 文档。";
 const COMPLEX: &str = "配置过长或嵌套过深。请精简至 64 KiB 以内，只保留需要对照的字段。";
 const SPECIAL: &str = "暂不展开锚点、别名、合并键或自定义标签。请改用已经展开并脱敏的配置。";
 
 struct Document<'a> {
     parser: Parser<'a, StrInput<'a>>,
+    typed: bool,
     left: usize,
 }
 
@@ -72,6 +73,15 @@ impl<'a> Document<'a> {
                     && matches!(data.as_ref(), "" | "null" | "Null" | "NULL" | "~")
                 {
                     Ok(Value::Null)
+                } else if self.typed && style == ScalarStyle::Plain {
+                    // Preserve quoted strings, Kubernetes quantities and image tags.
+                    match data.as_ref() {
+                        "true" | "True" | "TRUE" => Ok(Value::Bool(true)),
+                        "false" | "False" | "FALSE" => Ok(Value::Bool(false)),
+                        s => Ok(serde_json::from_str::<serde_json::Number>(s)
+                            .map(Value::Number)
+                            .unwrap_or_else(|_| Value::String(data.into_owned()))),
+                    }
                 } else {
                     Ok(Value::String(data.into_owned()))
                 }
@@ -81,7 +91,11 @@ impl<'a> Document<'a> {
     }
 }
 
-pub(super) fn load(input: &str) -> Result<Value, &'static str> {
+pub(crate) fn load(input: &str) -> Result<Value, &'static str> {
+    parse(input, false)
+}
+
+pub(crate) fn parse(input: &str, typed: bool) -> Result<Value, &'static str> {
     if input.len() > MAX {
         return Err(COMPLEX);
     }
@@ -93,6 +107,7 @@ pub(super) fn load(input: &str) -> Result<Value, &'static str> {
             input,
             ParseOptions::default().max_block_depth(16),
         ),
+        typed,
         left: 4096,
     };
     if doc.next()? != Event::StreamStart || !matches!(doc.next()?, Event::DocumentStart(_)) {

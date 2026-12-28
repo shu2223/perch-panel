@@ -91,6 +91,14 @@ impl Gate {
         };
         self.access.lock().unwrap().lookup(id).is_some()
     }
+
+    /// Link a pending operation to this login without retaining its cookie.
+    pub(crate) fn session_tag(&self, headers: &HeaderMap) -> Option<String> {
+        let id = session_id(headers)?;
+        let mut access = self.access.lock().unwrap();
+        let current = access.lookup(id)?;
+        Some(access.sessions[current].tag.clone())
+    }
 }
 fn text<'a>(headers: &'a HeaderMap, field: &str) -> Option<&'a str> {
     headers.get(field)?.to_str().ok()

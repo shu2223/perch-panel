@@ -37,6 +37,7 @@ fn test_app(demo: bool) -> App {
     App {
         gate,
         node,
+        studio: Arc::new(k8s::Studio::new(demo)),
         port: 8787,
     }
 }
@@ -84,6 +85,10 @@ async fn auth_required_for_host_and_docker_and_revoked_on_logout() {
         "/docker/compose/blog/compare",
         "/docker/resources",
         "/docker/c/a",
+        "/k8s",
+        "/k8s/default/pods/web/logs/nginx",
+        "/k8s/default/resources",
+        "/k8s/default/yaml",
         "/files",
         "/files/download?path=doc",
     ] {
@@ -274,7 +279,7 @@ async fn directory_and_search_survive_missing_docker_and_stale_samples() {
     }
     assert!(directory.contains("常用入口") && !directory.contains("未搜索容器"));
     assert_eq!(directory.matches("role=\"search\"").count(), 1);
-    assert_eq!(directory.matches("class=\"item\"").count(), 20);
+    assert_eq!(directory.matches("class=\"item\"").count(), 21);
     let search = "/search?q=3155";
     let found = body(send(&app, search, None, ORIGIN, cookie).await).await;
     assert!(found.contains("/system/processes/3155") && found.contains("demo-worker"));
@@ -1418,18 +1423,19 @@ async fn live_operations_and_a_version_switch_exclude_each_other() {
     assert_eq!(post(route, &confirm).await, StatusCode::SEE_OTHER);
 }
 
+async fn login_cookie(app: &Router) -> String {
+    let r = send(app, "/login", Some(&format!("token={TOKEN}")), ORIGIN, "").await;
+    r.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .into()
+}
+
 #[tokio::test]
 async fn signed_in_sessions_are_private_and_revocations_match_the_preview() {
-    async fn login_cookie(app: &Router) -> String {
-        let r = send(app, "/login", Some(&format!("token={TOKEN}")), ORIGIN, "").await;
-        r.headers()[header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .into()
-    }
     let app = panel(false);
     let url = "/system/access";
     let first = login_cookie(&app).await;
@@ -2019,7 +2025,8 @@ async fn readiness_reflects_actions_but_only_summarizes_private_configuration() 
     let before = get(path).await;
     assert!(before.contains("接管检查") && before.contains("检测到失败的系统服务"));
     assert!(before.contains("还没有工作目录 ZIP") && before.contains("未启用定时计划"));
-    assert_eq!(before.matches("class=\"check-label ").count(), 13);
+    assert_eq!(before.matches("class=\"check-label ").count(), 14);
+    assert!(before.contains("K8s 接入配置") && before.contains("使用演示集群"));
     assert!(
         !before.contains("blog.localhost")
             && !before.contains("website")
@@ -2307,4 +2314,382 @@ async fn process_watch_is_opt_in_bound_to_one_identity_and_exports_only_numbers(
     let ended = body(get(other).await).await;
     assert!(ended.contains("无法继续核对原进程") && ended.contains("0 个样本"));
     assert!(!ended.contains("http-equiv=\"refresh\""));
+}
+
+const WEB_PREVIEW: &str = "/k8s/default/deployments/web/preview";
+const COMMIT: &str = "/k8s/confirm";
+
+#[tokio::test]
+async fn cluster_changes_are_bound_to_a_login_and_record_only_the_submission() {
+    let mut state = test_app(false);
+    // Real panel sessions and authorization, but no user credentials or cluster.
+    state.studio = Arc::new(k8s::Studio::new(true));
+    let app = router(state);
+    let first = login_cookie(&app).await;
+    let second = login_cookie(&app).await;
+    let preview = body(
+        send(
+            &app,
+            WEB_PREVIEW,
+            Some("op=scale&version=1201&replicas=3"),
+            ORIGIN,
+            &first,
+        )
+        .await,
+    )
+    .await;
+    let ticket = field(&preview, "ticket");
+    let form = format!("ticket={ticket}&confirm=yes");
+    let journal = "/system/logs?source=panel&q=K8s";
+    let entry = "Deployment default/web · 提交变更（调整至 3 个副本）";
+    assert_eq!(
+        send(&app, COMMIT, Some(&form), ORIGIN, &second)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert!(
+        !body(send(&app, journal, None, ORIGIN, &first).await)
+            .await
+            .contains(entry)
+    );
+    let response = send(&app, COMMIT, Some(&form), ORIGIN, &first).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let receipt = response.headers()[header::LOCATION].to_str().unwrap();
+    assert!(
+        !body(send(&app, receipt, None, ORIGIN, &second).await)
+            .await
+            .contains("已提交 default/web")
+    );
+    assert!(
+        body(send(&app, receipt, None, ORIGIN, &first).await)
+            .await
+            .contains("已提交 default/web")
+    );
+    let events = body(send(&app, journal, None, ORIGIN, &first).await).await;
+    assert!(events.contains(entry) && !events.contains(ticket) && !events.contains(TOKEN));
+    let next = body(
+        send(
+            &app,
+            WEB_PREVIEW,
+            Some("op=restart&version=1202"),
+            ORIGIN,
+            &first,
+        )
+        .await,
+    )
+    .await;
+    let next_form = format!("ticket={}&confirm=yes", field(&next, "ticket"));
+    send(&app, "/logout", Some(""), ORIGIN, &first).await;
+    let login = login_cookie(&app).await;
+    assert_eq!(
+        send(&app, COMMIT, Some(&next_form), ORIGIN, &login)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn cluster_filters_previous_logs_and_empty_states() {
+    let app = panel(true);
+    let get = async |url: &str| body(send(&app, url, None, ORIGIN, "").await).await;
+    let filtered = get("/k8s?ns=default&attention=true&q=WORKER").await;
+    assert!(filtered.contains("CrashLoopBackOff") && !filtered.contains("nginx:stable-alpine"));
+    assert!(
+        filtered.contains("q=WORKER&amp;attention=true") && !filtered.contains("id=\"services\"")
+    );
+    let previous = "/k8s/default/pods/worker-7b9fd68b56-p4c01/logs/worker?previous=true";
+    assert!(filtered.contains(previous));
+    assert!(get(previous).await.contains("previous worker exited"));
+    let invalid = "/k8s/default/pods/web-7b9fd68b54-p4c01/logs/nginx?previous=true";
+    assert_eq!(
+        send(&app, invalid, None, ORIGIN, "").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        get("/k8s?q=stable-alpine")
+            .await
+            .contains("web-7b9fd68b54-")
+    );
+    let node = get("/k8s?q=worker-02").await;
+    assert!(node.contains("web-7b9fd68b54-p4c02") && !node.contains("web-7b9fd68b54-p4c01"));
+    assert!(
+        get("/k8s?ns=sandbox")
+            .await
+            .contains("当前命名空间没有 Pod")
+    );
+    assert!(
+        get("/k8s?q=absent")
+            .await
+            .contains("已加载的 Pod 中没有匹配项")
+    );
+    assert_eq!(
+        send(
+            &app,
+            &format!("/k8s?q={}", "a".repeat(65)),
+            None,
+            ORIGIN,
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        send(&app, WEB_PREVIEW, None, ORIGIN, "").await.headers()[header::LOCATION],
+        "/k8s?ns=default"
+    );
+}
+
+async fn preview_ticket(panel: &Router, edit: &str) -> String {
+    let review = send(panel, WEB_PREVIEW, Some(edit), ORIGIN, "").await;
+    assert_eq!(review.status(), StatusCode::OK);
+    let html = body(review).await;
+    assert!(html.contains("perch-demo") && html.contains("default"));
+    let ticket = field(&html, "ticket");
+    format!("ticket={ticket}&confirm=yes")
+}
+
+#[tokio::test]
+async fn studio_scopes_lists_and_container_logs_to_namespace() {
+    let app = panel(true);
+    let overview = body(send(&app, "/k8s", None, ORIGIN, "").await).await;
+    assert!(overview.contains("CrashLoopBackOff") && overview.contains("80/TCP"));
+    assert!(!overview.contains("prometheus:v3") && !overview.contains("<script"));
+    let other = body(send(&app, "/k8s?ns=monitoring", None, ORIGIN, "").await).await;
+    assert!(other.contains("grafana") && !other.contains("CrashLoopBackOff"));
+    let path = "/k8s/default/pods/web-7b9fd68b54-p4c01/logs/metrics";
+    let r = send(&app, path, None, ORIGIN, "").await;
+    assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(body(r).await.contains("GET /metrics"));
+    let missing = path.replace("default", "monitoring");
+    assert_eq!(
+        send(&app, &missing, None, ORIGIN, "").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    for url in [
+        "/k8s?ns=a.b",
+        "/k8s?ns=..%2Fapps",
+        "/k8s/default/pods/a%2Fb/logs/nginx",
+        "/k8s/default/pods/web/logs/..",
+        "/k8s/-bad/pods/web/logs/nginx",
+    ] {
+        assert_eq!(
+            send(&app, url, None, ORIGIN, "").await.status(),
+            StatusCode::BAD_REQUEST,
+            "{url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn studio_only_applies_reviewed_changes_once_and_rejects_stale_objects() {
+    let app = panel(true);
+    let scale = preview_ticket(&app, "op=scale&replicas=0&version=1201").await;
+    let restart = preview_ticket(&app, "op=restart&version=1201").await;
+    assert_eq!(
+        send(&app, COMMIT, Some(&scale), "null", "").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send(
+            &app,
+            COMMIT,
+            Some(scale.split('&').next().unwrap()),
+            ORIGIN,
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let original = body(send(&app, "/k8s", None, ORIGIN, "").await).await;
+    assert!(original.contains("web-7b9fd68b54-p4c01"));
+    let result = send(&app, COMMIT, Some(&scale), ORIGIN, "").await;
+    assert_eq!(result.status(), StatusCode::SEE_OTHER);
+    let dest = result.headers()[header::LOCATION].to_str().unwrap();
+    let after = body(send(&app, dest, None, ORIGIN, "").await).await;
+    assert!(after.contains("已提交 default/web") && !after.contains("web-7b9fd68b54-"));
+    assert!(
+        !body(send(&app, dest, None, ORIGIN, "").await)
+            .await
+            .contains("已提交")
+    );
+    for form in [&scale, &restart] {
+        assert_eq!(
+            send(&app, COMMIT, Some(form), ORIGIN, "").await.status(),
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            WEB_PREVIEW,
+            Some("op=restart&version=1202"),
+            ORIGIN,
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn studio_checks_actions_bounds_and_object_version_before_preview() {
+    let app = panel(true);
+    for form in [
+        "op=delete&version=1201",
+        "op=scale&replicas=-1&version=1201",
+        "op=scale&replicas=101&version=1201",
+        "op=scale&replicas=2&version=1201",
+        "op=restart&replicas=1&version=1201",
+    ] {
+        assert_eq!(
+            send(&app, WEB_PREVIEW, Some(form), ORIGIN, "")
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            WEB_PREVIEW,
+            Some("op=restart&version=1199"),
+            ORIGIN,
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(
+            &panel(false),
+            COMMIT,
+            Some("ticket=no&confirm=yes"),
+            ORIGIN,
+            ""
+        )
+        .await
+        .headers()[header::LOCATION],
+        "/login"
+    );
+    let restart = preview_ticket(&app, "op=restart&version=1201").await;
+    let submitted = send(&app, COMMIT, Some(&restart), ORIGIN, "").await;
+    assert_eq!(submitted.status(), StatusCode::SEE_OTHER);
+    let updated = body(send(&app, "/k8s", None, ORIGIN, "").await).await;
+    assert!(updated.contains("web-7b9fd68b5f-p4c01"));
+}
+
+#[tokio::test]
+async fn cluster_switch_and_node_tickets_never_follow_a_different_tab() {
+    let app = panel(true);
+    let get = async |url: &str| body(send(&app, url, None, ORIGIN, "").await).await;
+    let post = async |url: &str, form: &str| send(&app, url, Some(form), ORIGIN, "").await;
+    let lab = "/k8s/default/resources?cluster=perch-lab";
+    let default = "/k8s/default/resources";
+    let path = "/k8s/default/nodes/worker-01/preview?cluster=perch-lab";
+    let overview = get("/k8s?cluster=perch-lab").await;
+    assert!(overview.contains("nginx:alpine") && !overview.contains("CrashLoopBackOff"));
+    assert!(
+        overview.contains("/logs/metrics?cluster=perch-lab")
+            && overview.contains("preview?cluster=perch-lab")
+    );
+    assert_eq!(
+        send(&app, "/k8s?cluster=not-enabled", None, ORIGIN, "")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let snapshot = send(&app, "/k8s/default/resources?auto=true", None, ORIGIN, "").await;
+    assert_eq!(snapshot.headers()["refresh"], "30");
+    let html = body(snapshot).await;
+    assert!(html.contains("820 m / 4000 m") && html.contains("36 m") && html.contains("152.0 MiB"));
+    let review = async || {
+        let page = body(post(path, "stop=true&version=42").await).await;
+        assert!(page.contains("确认暂停调度") && page.contains("perch-lab"));
+        format!("ticket={}&confirm=yes", field(&page, "ticket"))
+    };
+    let a = review().await;
+    let b = review().await;
+    assert!(!get(lab).await.contains("恢复调度"));
+    let res = post("/k8s/confirm?cluster=perch-demo", &a).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let dest = res.headers()[header::LOCATION].to_str().unwrap();
+    assert!(dest.contains("cluster=perch-lab") && get(dest).await.contains("已提交节点 worker-01"));
+    assert!(get(lab).await.contains("恢复调度") && !get(default).await.contains("恢复调度"));
+    for stale in [&a, &b] {
+        assert_eq!(post(COMMIT, stale).await.status(), StatusCode::CONFLICT)
+    }
+    let resume = body(post(path, "stop=false&version=43").await).await;
+    assert_eq!(
+        post(
+            COMMIT,
+            &format!("ticket={}&confirm=yes", field(&resume, "ticket"))
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert!(!get(lab).await.contains("恢复调度"));
+}
+
+#[tokio::test]
+async fn yaml_create_update_is_scoped_single_use_and_not_written_to_history() {
+    let app = panel(true);
+    let path = "/k8s/sandbox/yaml?cluster=perch-lab";
+    let index = "/k8s?ns=sandbox&cluster=perch-lab";
+    let post = async |url: &str, form: &str| send(&app, url, Some(form), ORIGIN, "").await;
+    let get = async |url: &str| body(send(&app, url, None, ORIGIN, "").await).await;
+    let yaml = |port| {
+        format!(
+            "apiVersion: v1\nkind: Service\nmetadata:\n  name: public\n  annotations:\n    note: private-example\nspec:\n  ports:\n    - port: {port}\n"
+        )
+    };
+    let encode = |input: &str| {
+        form_urlencoded::Serializer::new(String::new())
+            .append_pair("manifest", input)
+            .finish()
+    };
+    let preview = async |port, verb: &str| {
+        let page = body(post(path, &encode(&yaml(port))).await).await;
+        assert!(
+            page.contains(verb) && page.contains("perch-lab") && !page.contains("private-example")
+        );
+        format!("ticket={}&confirm=yes", field(&page, "ticket"))
+    };
+    let a = preview(8101, "创建").await;
+    let b = preview(8102, "创建").await;
+    assert!(!get(index).await.contains("8101/TCP"));
+    assert_eq!(post(COMMIT, &a).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(post(COMMIT, &b).await.status(), StatusCode::CONFLICT);
+    assert!(get(index).await.contains("8101/TCP"));
+    assert!(!get("/k8s?ns=sandbox").await.contains("8101/TCP"));
+    let a = preview(8102, "更新").await;
+    let b = preview(8103, "更新").await;
+    assert_eq!(post(COMMIT, &a).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(post(COMMIT, &b).await.status(), StatusCode::CONFLICT);
+    assert!(get(index).await.contains("8102/TCP"));
+    assert_eq!(
+        post(
+            path,
+            &encode(&yaml(80).replace("name: public", "name: public\n  namespace: default"))
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let logs = get("/system/logs?source=panel&q=K8s").await;
+    assert!(
+        logs.contains("perch-lab · Service sandbox/public") && !logs.contains("private-example")
+    );
+    let large = format!("# {}\n{}", "x".repeat(6100), yaml(8104));
+    assert_eq!(post(path, &encode(&large)).await.status(), StatusCode::OK);
+    assert_eq!(
+        post(path, &encode(&"x".repeat(65537))).await.status(),
+        StatusCode::BAD_REQUEST
+    );
 }

@@ -74,13 +74,13 @@ def check(port, token_file, docker, version, container_pid=None):
         assert "常用入口" in directory and token not in directory
         if "运行与排查" in directory:
             assert all(title in directory for title in ("主机与面板", "存储与维护", "网站与应用"))
-            assert directory.count('class="item"') == 20
+            assert directory.count('class="item"') == (21 if 'href="/k8s"' in directory else 20)
             assert '/system/maintenance' in visit("/search?q=" + urllib.parse.quote("检查更新"))[0]
         status = ""
         if 'href="/system/checks"' in directory:
             status = visit("/system/checks")[0]
             assert "接管检查" in status and token not in status
-            assert status.count('class="check-label ') == 13
+            assert status.count('class="check-label ') == (14 if 'href="/k8s"' in directory else 13)
             assert all(s in status for s in ("主机状态", "访问与授权", "数据恢复", "面板与应用"))
             assert "本机回环入口" in status and "pf1-" not in status
         files = visit("/files")[0]

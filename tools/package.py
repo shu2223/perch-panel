@@ -125,6 +125,8 @@ def package(dest: Path):
             "perch-web.service": (ROOT / "deploy/perch-web.service").read_bytes(),
             "perch-web@.service": (ROOT / "deploy/perch-web@.service").read_bytes(),
             "使用说明.md": manual,
+            "Kubernetes.md": (ROOT / "deploy/Kubernetes.md").read_bytes(),
+            "perch-reader.yaml": (ROOT / "deploy/perch-reader.yaml").read_bytes(),
             "LICENSE": (ROOT / "LICENSE").read_bytes(),
             "THIRD-PARTY-NOTICES.txt": notices(meta, version),
         })

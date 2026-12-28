@@ -49,7 +49,7 @@ type Shortcut<'a> = (&'static str, &'a str, &'a str, &'static str);
 struct Group<'a> {
     icon: &'static str,
     title: &'static str,
-    entries: [Shortcut<'a>; 5],
+    entries: Vec<Shortcut<'a>>,
 }
 
 fn groups(host: &Host) -> [Group<'_>; 4] {
@@ -57,7 +57,7 @@ fn groups(host: &Host) -> [Group<'_>; 4] {
         Group {
             icon: "server",
             title: "主机与面板",
-            entries: [
+            entries: vec![
                 (
                     "/",
                     &host.hostname,
@@ -88,7 +88,7 @@ fn groups(host: &Host) -> [Group<'_>; 4] {
         Group {
             icon: "network",
             title: "运行与排查",
-            entries: [
+            entries: vec![
                 (
                     "/system/services",
                     "系统服务",
@@ -124,7 +124,7 @@ fn groups(host: &Host) -> [Group<'_>; 4] {
         Group {
             icon: "box",
             title: "网站与应用",
-            entries: [
+            entries: vec![
                 (
                     "/docker/new",
                     "部署应用",
@@ -144,6 +144,12 @@ fn groups(host: &Host) -> [Group<'_>; 4] {
                     "服务 容器管理 日志 资源引用 无引用 未引用 未使用镜像",
                 ),
                 (
+                    "/k8s",
+                    "K8s 工作室",
+                    "Kubernetes 节点、用量与部署",
+                    "容器管理 多集群 切换 节点 调度 资源监控 CPU 内存 用量 日志 工作负载 YAML 部署 metrics node 命名空间 namespace deployment pod service 扩缩容 重启 副本",
+                ),
+                (
                     "/docker?tab=compose",
                     "Compose 项目",
                     "核对配置差异、整组启停容器",
@@ -160,7 +166,7 @@ fn groups(host: &Host) -> [Group<'_>; 4] {
         Group {
             icon: "folder",
             title: "存储与维护",
-            entries: [
+            entries: vec![
                 (
                     "/files",
                     "文件管理",
@@ -407,7 +413,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(urls.len(), 20);
+        assert_eq!(urls.len(), 21);
         let results = local_results(&host, &["网站打不开"])
             .into_iter()
             .map(|m| m.into_string())
@@ -461,7 +467,7 @@ mod tests {
             hostname: "Ubuntu-SG".into(),
             ..Default::default()
         };
-        assert_eq!(local_results(&h, &[]).len(), 20);
+        assert_eq!(local_results(&h, &[]).len(), 21);
         assert!(
             local_results(&h, &["systemd"])
                 .remove(0)
@@ -479,6 +485,7 @@ mod tests {
         assert!(first(&["登录与安全"]).contains("/system/access"));
         assert!(first(&["ubuntu-sg"]).contains("Ubuntu-SG"));
         assert!(first(&["docker", "内存"]).contains("/#docker-memory"));
+        assert!(first(&["kubernetes"]).contains("/k8s"));
         assert!(first(&["应用部署"]).contains("/docker/new"));
     }
 }

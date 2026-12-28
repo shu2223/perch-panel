@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import html
 import http.client
 import os
 from pathlib import Path
@@ -147,7 +148,15 @@ def check(folder):
                 assert status == 200 and label in body, path
         if 'href="/system/checks"' in visit(first, "/search")[1]:
             status, checks = visit(first, "/system/checks")
-            assert status == 200 and checks.count('class="check-label ') == 13
+            assert status == 200 and checks.count('class="check-label ') == 14
+            assert "K8s 接入配置" in checks
+            status, studio = visit(first, "/k8s?attention=true")
+            assert status == 200 and "CrashLoopBackOff" in studio and "nginx:stable-alpine" not in studio
+            prior = re.search(r'href="(/k8s/default/pods/[^"]+/logs/worker\?previous=true&amp;cluster=perch-demo)"', studio)
+            assert prior and "previous worker exited" in visit(first, html.unescape(prior[1]))[1]
+            assert "nginx:alpine" in visit(first, "/k8s?cluster=perch-lab")[1]
+            assert "暂停调度" in visit(first, "/k8s/default/resources?cluster=perch-demo")[1]
+            assert "验证并预览" in visit(first, "/k8s/default/yaml?cluster=perch-demo")[1]
             assert "检测到失败的系统服务" in checks
         if 'href="/system/panel#autostart"' in visit(first, "/system/maintenance")[1]:
             assert "面板常驻与开机自启" in visit(first, "/system/panel")[1]

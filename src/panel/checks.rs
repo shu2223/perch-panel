@@ -551,6 +551,18 @@ fn schedule(inventory: &Inventory, now: u64) -> Check {
     row(name, mark, detail, BACKUPS)
 }
 
+fn kubernetes(app: &App) -> Check {
+    use crate::k8s::Setup;
+    let (mark, detail) = match app.studio.setup() {
+        Setup::Demo => (Ready, "使用演示集群，不读取本机凭据。"),
+        Setup::Disabled => (Optional, "未配置集群。需要时可单独接入 Kubernetes。"),
+        Setup::Pending => (Review, "已指定连接方式，打开工作室后再核对凭据与权限。"),
+        Setup::Invalid => (Issue, "无法加载集群配置，请在工作室查看接入要求。"),
+        Setup::Loaded => (Ready, "配置已加载。请在工作室核对当前连接和资源权限。"),
+    };
+    row("K8s 接入配置", mark, detail, "/k8s")
+}
+
 fn summary(
     app: &App,
     (release, boot): (Result<Catalog>, autostart::Report),
@@ -590,6 +602,7 @@ fn summary(
                 installation(app, &release, boot),
                 records(app),
                 containers(&app.node.history.read().unwrap(), now),
+                kubernetes(app),
                 sites(
                     app.node
                         .sites

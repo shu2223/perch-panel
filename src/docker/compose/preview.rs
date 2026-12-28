@@ -1,6 +1,6 @@
 //! Preview a user-provided Compose document against existing container labels.
 //! These routes never execute Compose or start a job. Only the projection survives parsing.
-mod document;
+use crate::document;
 mod fields;
 
 use super::*;
