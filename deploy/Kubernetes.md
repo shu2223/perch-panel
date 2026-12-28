@@ -1,12 +1,12 @@
 # Perch · K8s 工作室
 
-打开面板顶部的 **K8s**，或访问 [本机工作室](http://127.0.0.1:8787/k8s)。面板在服务端通过 kube-rs 访问一个已有的 Kubernetes 集群。管理集群无需 Docker、kubectl 或浏览器插件。主机概览和本机 Docker 保持独立。
+从「管理 → 网站与应用 → K8s 工作室」进入，也可点击面板顶部的 **K8s**，或访问 [本机工作室](http://127.0.0.1:8787/k8s)。面板在服务端通过 kube-rs 访问一个已有的 Kubernetes 集群。管理集群无需 Docker、kubectl 或浏览器插件。主机概览和本机 Docker 保持独立。
 
 ## 先用演示模式体验
 
 在 Linux 上运行 `./perch-panel --demo`，从本分支源码运行则用 `cargo run --locked -- --demo`。仅在本机访问。演示模式不读取集群配置。
 
-1. 进入 `default`，查看未就绪的 `worker`，单击 Pod 右侧的容器名读取日志。
+1. 进入 `default`，勾选「只看需关注的工作负载和 Pod」并筛选。找到未就绪的 `worker`，点击容器名查看当前日志，点击「上一次」查看该容器上一次运行的日志。
 2. 在 Deployment 列表预览重启 `worker`，核对上下文和命名空间后确认。模拟器会替换 Pod 并恢复就绪。
 3. 将 `web` 从 2 个副本调整到 3 个，确认后检查 Pod 数量。切换到 `monitoring` 查看另一组资源。`sandbox` 用于体验空列表。
 
@@ -30,6 +30,8 @@ PERCH_KUBECONFIG="$HOME/.config/perch-panel/kubeconfig" ./perch-panel
 
 如果面板已运行在 Pod 内，设置环境变量 `PERCH_K8S_IN_CLUSTER=1`，保留 Kubernetes 注入的连接信息、服务账号令牌和 CA 证书，并移除 `PERCH_KUBECONFIG`。容器内的主机指标受运行环境限制。面板仍只监听回环地址，可在同一 Pod 内配置受控的反向代理。
 
+「管理 → 接管检查」只展示是否指定了连接方式以及已有的配置加载结果，不读取凭据文件、不向集群发请求。进入工作室后才能核对 API 连通性与各类权限。
+
 ## 按命名空间授权
 
 可从 [perch-reader.yaml](perch-reader.yaml) 的只读 Role 开始。在目标命名空间中创建 Role，并通过 RoleBinding 绑定给面板的专用身份。示例只包含角色，未创建账号或绑定。没有列出命名空间的权限时，可手动输入名称。看不到某类资源时，其他已授权的列表仍可使用。
@@ -47,8 +49,8 @@ PERCH_KUBECONFIG="$HOME/.config/perch-panel/kubeconfig" ./perch-panel
 
 ## 操作和排错
 
-- 工作室一次显示一个命名空间。各类列表最多展示前 200 项，截断时标明。Pod 就绪状态与容器运行状态分开显示。日志按容器读取最近 100 行，传输内容最多 64 KiB。日志可能包含敏感数据。
+- 工作室一次显示一个命名空间。各类列表最多加载前 200 项，截断时标明。可在已加载的资源中搜索名称、镜像、节点和状态。只看需关注的资源时隐藏 Service，显示未就绪、等待同步、更新中或出现异常的工作负载和 Pod。Pod 就绪状态与容器运行状态分开显示。日志按容器读取最近 100 行，传输内容最多 64 KiB。有重启记录时，可通过「上一次」读取同一 Pod 中前一个容器实例的日志。已被回收的日志可能无法取回。日志可能包含敏感数据。
 - 扩缩容的目标范围为 0–100。缩容到零会停止所有副本。自动扩缩容控制器可能再次修改数量。重启通过更新 Pod 模板注解触发，按 Deployment 原有[更新策略](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)执行。已暂停或零副本的 Deployment 不提供重启。
-- 预览不提交写入。确认凭据单次有效，最长保留 5 分钟。提交携带预览时的 [resourceVersion](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources)。如果期间资源有变化，请刷新并重新核对。
-- 提交成功表示 API 已接收变更。点击刷新，核对就绪数和新 Pod 的状态。集群请求超时时应先复核结果再决定是否重试。服务是否对外可访问仍需独立检查。
+- 预览不提交写入。确认仅限生成预览的登录会话，单次有效，最长保留 5 分钟。退出、撤销会话或更换密钥后需重新预览。提交携带预览时的 [resourceVersion](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources)。如果期间资源有变化，请刷新并重新核对。
+- 点击「操作记录」查看请求提交结果。面板在内存中保留最近 100 条各模块操作，重启后清空。提交成功表示 API 已接收变更。点击刷新，核对就绪数和新 Pod 的状态。集群请求超时时应先复核结果再决定是否重试。服务是否对外可访问仍需独立检查。
 - 目前管理已有 Deployment，Pod 和 Service 提供只读查看。工作室不安装集群、不创建应用、不执行终端命令、不删除资源。

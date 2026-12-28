@@ -246,7 +246,13 @@ impl Demo {
             .ok_or(MISSING)
     }
 
-    pub(super) fn logs(&self, ns: &str, pod: &str, container: &str) -> Result<String> {
+    pub(super) fn logs(
+        &self,
+        ns: &str,
+        pod: &str,
+        container: &str,
+        previous: bool,
+    ) -> Result<String> {
         let target = self
             .pods(ns)?
             .items
@@ -260,7 +266,16 @@ impl Demo {
             .into_iter()
             .find(|c| c.name == container)
             .ok_or(MISSING)?;
+        if previous && status.restart_count == 0 {
+            return Err(Error(
+                StatusCode::BAD_REQUEST,
+                "容器尚未重启，没有上一次日志。",
+            ));
+        }
         let message = match container {
+            "worker" if previous => {
+                "[ERROR] queue unavailable: connection refused\n[ERROR] previous worker exited with code 1"
+            }
             "worker" if !status.ready => {
                 "[ERROR] queue unavailable: connection refused\n[ERROR] exiting with code 1"
             }
@@ -313,11 +328,15 @@ mod tests {
         let mut demo = Demo::default();
         let ns = "default";
         let pod = "web-7b9fd68b54-p4c01";
-        assert!(demo.logs(ns, pod, "metrics").unwrap().contains("/metrics"));
-        assert!(demo.logs(ns, pod, "api").is_err());
-        assert!(demo.logs("monitoring", pod, "nginx").is_err());
+        assert!(
+            demo.logs(ns, pod, "metrics", false)
+                .unwrap()
+                .contains("/metrics")
+        );
+        assert!(demo.logs(ns, pod, "api", false).is_err());
+        assert!(demo.logs("monitoring", pod, "nginx", false).is_err());
         demo.change(ns, "web", "1201", Change::Restart).unwrap();
-        assert!(demo.logs(ns, pod, "nginx").is_err());
+        assert!(demo.logs(ns, pod, "nginx", false).is_err());
         assert_eq!(
             demo.change(ns, "web", "1201", Change::Scale(0))
                 .unwrap_err()

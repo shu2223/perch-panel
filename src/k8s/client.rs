@@ -59,20 +59,20 @@ pub(super) struct Cluster {
     client: Client,
 }
 
-impl Cluster {
-    pub(super) async fn configured() -> Result<Option<Self>> {
-        let file = env::var_os("PERCH_KUBECONFIG");
-        let in_cluster = env::var_os("PERCH_K8S_IN_CLUSTER");
-        if file.is_none() && in_cluster.is_none() {
-            return Ok(None);
-        }
-        // Reading kubeconfig and its referenced files uses blocking I/O.
-        tokio::task::spawn_blocking(move || Self::load(file, in_cluster))
-            .await
-            .map_err(|_| CONFIG_ERROR)?
+pub(super) enum Source {
+    File(OsString),
+    InCluster,
+}
+
+impl Source {
+    pub(super) fn from_env() -> Result<Option<Self>> {
+        Self::select(
+            env::var_os("PERCH_KUBECONFIG"),
+            env::var_os("PERCH_K8S_IN_CLUSTER"),
+        )
     }
 
-    fn load(file: Option<OsString>, in_cluster: Option<OsString>) -> Result<Option<Self>> {
+    fn select(file: Option<OsString>, in_cluster: Option<OsString>) -> Result<Option<Self>> {
         let enabled = match in_cluster.as_deref() {
             None => false,
             Some(flag) if flag == "0" => false,
@@ -84,19 +84,38 @@ impl Cluster {
                 ));
             }
         };
-        let (context, config) = match (file, enabled) {
-            (None, false) => return Ok(None),
-            (Some(_), true) => {
-                return Err(Error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "请仅选择 kubeconfig 或集群内身份中的一种。",
-                ));
-            }
-            (None, true) => (
+        match (file, enabled) {
+            (None, false) => Ok(None),
+            (Some(_), true) => Err(Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "请仅选择 kubeconfig 或集群内身份中的一种。",
+            )),
+            (None, true) => Ok(Some(Self::InCluster)),
+            (Some(path), false) if path.is_empty() => Err(CONFIG_ERROR),
+            (Some(path), false) => Ok(Some(Self::File(path))),
+        }
+    }
+}
+
+impl Cluster {
+    pub(super) async fn configured() -> Result<Option<Self>> {
+        let Some(source) = Source::from_env()? else {
+            return Ok(None);
+        };
+        // Reading kubeconfig and its referenced files uses blocking I/O.
+        tokio::task::spawn_blocking(move || Self::load(source))
+            .await
+            .map_err(|_| CONFIG_ERROR)?
+            .map(Some)
+    }
+
+    fn load(source: Source) -> Result<Self> {
+        let (context, config) = match source {
+            Source::InCluster => (
                 "集群内".to_owned(),
                 Config::incluster().map_err(|_| CONFIG_ERROR)?,
             ),
-            (Some(path), false) => {
+            Source::File(path) => {
                 let file = Kubeconfig::read_from(path).map_err(|_| CONFIG_ERROR)?;
                 let context = file
                     .current_context
@@ -106,7 +125,7 @@ impl Cluster {
                 (context, Config::try_from(file).map_err(|_| CONFIG_ERROR)?)
             }
         };
-        Self::connect(context, config).map(Some)
+        Self::connect(context, config)
     }
 
     fn connect(context: String, mut config: Config) -> Result<Self> {
@@ -171,16 +190,29 @@ impl Cluster {
             .map_err(explain)
     }
 
-    pub(super) async fn logs(&self, ns: &str, pod: &str, container: &str) -> Result<String> {
+    pub(super) async fn logs(
+        &self,
+        ns: &str,
+        pod: &str,
+        container: &str,
+        previous: bool,
+    ) -> Result<String> {
         let params = LogParams {
             container: Some(container.to_owned()),
             tail_lines: Some(100),
             limit_bytes: Some(LOG_LIMIT as i64),
             timestamps: true,
+            previous,
             ..Default::default()
         };
         let pods = Api::<Pod>::namespaced(self.client.clone(), ns);
-        let stream = pods.log_stream(pod, &params).await.map_err(explain)?;
+        let stream = pods.log_stream(pod, &params).await.map_err(|e| match &e {
+            kube::Error::Api(status) if previous && status.code == 400 => Error(
+                StatusCode::BAD_REQUEST,
+                "没有可用的上一次容器日志，请核对 Pod 和容器的重启情况。",
+            ),
+            _ => explain(e),
+        })?;
         // Kubelet's limitBytes is approximate, so also cap the stream locally.
         let mut bytes = Vec::new();
         stream

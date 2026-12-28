@@ -1,7 +1,7 @@
 //! Isolated preview. No system probes, sockets, files or background services.
 use crate::{
-    host::{HISTORY, Host, Point, Process, unix_seconds},
-    model::{Action, Plan, Resource, Service, Snapshot},
+    host::{Count, HISTORY, Host, Interface, Point, Process, unix_seconds},
+    model::{Action, Installation, Plan, Resource, ResourceLimits, SavedVolume, Service, Snapshot},
 };
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 use std::sync::OnceLock;
@@ -66,7 +66,31 @@ pub fn host(tick: u64) -> Host {
         let tail = wave[1..=now].iter().map(f).sum::<u64>();
         base.saturating_add(cycle.saturating_add(tail).saturating_mul(3))
     };
+    let mut traffic = [Count::default(); 3];
+    for i in 1..=HISTORY {
+        let at = epoch.saturating_sub((HISTORY - i) as u64 * 3);
+        let p = wave[(now + i) % HISTORY];
+        for (bucket, include) in
+            traffic
+                .iter_mut()
+                .zip([at / 60 + 60 > epoch / 60, at / 86400 == epoch / 86400, true])
+        {
+            if include {
+                bucket.rx += p.rx * 3;
+                bucket.tx += p.tx * 3;
+                bucket.elapsed += std::time::Duration::from_secs(3);
+            }
+        }
+    }
     Host {
+        traffic,
+        interfaces: vec![Interface {
+            name: "ens3".into(),
+            rx: current.rx,
+            tx: current.tx,
+            rx_total: total(183 * GIB, |p| p.rx),
+            tx_total: total(72 * GIB, |p| p.tx),
+        }],
         hostname: "ubuntu-sg-01".into(),
         os: "Ubuntu 24.04 LTS".into(),
         kernel: "6.8.0-60-generic".into(),
@@ -86,20 +110,34 @@ pub fn host(tick: u64) -> Host {
         tx_total: total(72 * GIB, |p| p.tx),
         uptime: tick.saturating_mul(3).saturating_add(14 * 86400 + 22767),
         load: current.load,
-        process_count: 138,
+        process_count: 11,
         processes: [
             ("mariadbd", 1340, 6.3, 548),
             ("apache2", 1892, 4.9, 126),
             ("node", 2574, 3.6, 193),
             ("dockerd", 914, 1.8, 91),
             ("systemd", 1, 0.4, 13),
+            ("demo-worker", 3155, 0.3, 680),
+            ("sshd", 781, 0.2, 14),
+            ("apache2", 1893, 0.2, 47),
+            ("apache2", 1894, 0.1, 28),
+            ("cron", 825, 0.1, 4),
+            ("systemd-journal", 392, 0.0, 35),
         ]
         .into_iter()
         .map(|(name, pid, cpu, mib)| Process {
             name: name.into(),
             pid,
-            cpu,
-            memory: mib * MIB,
+            cpu: if pid == 1892 {
+                cpu + (tick as f32 * 0.73).sin() * 0.95
+            } else {
+                cpu
+            },
+            memory: if pid == 1892 {
+                (mib + (tick % 7) * 2) * MIB
+            } else {
+                mib * MIB
+            },
         })
         .collect(),
         ready: true,
@@ -118,6 +156,7 @@ fn resource(name: &str, detail: &str) -> Resource {
     Resource {
         name: name.into(),
         detail: detail.into(),
+        ..Default::default()
     }
 }
 
@@ -201,10 +240,15 @@ impl Default for Demo {
         ] {
             let blog = name.starts_with("blog-");
             let stopped = name == "redis-cache";
-            snapshot.images.push(resource(image, size));
+            let image_id = format!("sha256:{}", id());
+            snapshot.images.push(Resource {
+                id: image_id.clone(),
+                ..resource(image, size)
+            });
             snapshot.volumes.push(resource(volume, "local"));
             snapshot.services.push(Service {
                 id: id(),
+                image_id,
                 name: name.into(),
                 image: image.into(),
                 state: if stopped { "exited" } else { "running" }.into(),
@@ -222,8 +266,30 @@ impl Default for Demo {
                 mounts: vec![format!("{volume} → {path}")],
                 networks: vec![if blog { "blog_default" } else { "bridge" }.into()],
                 project: blog.then(|| "blog".into()),
+                compose_service: blog.then(|| {
+                    if name == "blog-web-1" {
+                        "web".into()
+                    } else {
+                        "db".into()
+                    }
+                }),
+                depends_on: if name == "blog-web-1" {
+                    vec!["db".into()]
+                } else {
+                    vec![]
+                },
+                volume_names: vec![volume.into()],
+                ..Default::default()
             });
         }
+        snapshot.volumes.push(resource("archive_old", "local"));
+        snapshot.images.push(Resource {
+            id: format!("sha256:{}", id()),
+            ..resource("nginx:stable", "51 MiB")
+        });
+        snapshot
+            .networks
+            .push(resource("migration_private", "bridge"));
         Self(snapshot)
     }
 }
@@ -231,7 +297,29 @@ impl Default for Demo {
 const MISSING: &str = "未找到演示容器，请刷新。";
 const BUSY: &str = "端口已被占用，请换一个端口或停止占用它的服务。";
 
+fn fixture(pid: u32) -> Option<(&'static str, &'static str)> {
+    match pid {
+        1340 => Some(("blog-db-1", "mariadb:11.4")),
+        1892..=1894 => Some(("blog-web-1", "wordpress:6-apache")),
+        2574 => Some(("status-page", "louislam/uptime-kuma:1")),
+        _ => None,
+    }
+}
+
 impl Demo {
+    pub(crate) fn container_for_pid(&self, pid: u32) -> Option<&Service> {
+        let (name, image) = fixture(pid)?;
+        self.0
+            .services
+            .iter()
+            .find(|s| s.state == "running" && s.name == name && s.image == image)
+    }
+    pub(crate) fn filter_processes(&self, host: &mut Host) {
+        host.processes.retain(|proc| {
+            fixture(proc.pid).is_none() || self.container_for_pid(proc.pid).is_some()
+        });
+        host.process_count = host.processes.len();
+    }
     pub fn snapshot(&self) -> Snapshot {
         self.0.clone()
     }
@@ -287,6 +375,61 @@ impl Demo {
         Ok(())
     }
 
+    pub fn remove(&mut self, key: &str) -> Result<(), String> {
+        let list = &mut self.0.services;
+        let index = list
+            .iter()
+            .position(|s| s.id == key && s.state == "exited" && s.project.is_none())
+            .ok_or(MISSING)?;
+        list.remove(index);
+        Ok(())
+    }
+    pub fn replace(
+        &mut self,
+        key: &str,
+        backup: &str,
+        previous: Option<String>,
+        limits: Option<ResourceLimits>,
+    ) -> Result<String, String> {
+        let list = &mut self.0.services;
+        let index = list.iter().position(|s| s.id == key).ok_or(MISSING)?;
+        let name = list[index].name.clone();
+        let target = if let Some(prev) = previous {
+            list.iter().position(|s| s.id == prev).ok_or(MISSING)?
+        } else {
+            if list.len() >= 32 {
+                return Err("演示环境最多容纳 32 个容器。".into());
+            }
+            let mut other = list[index].clone();
+            other.id = id();
+            let info = other.installed.as_mut().ok_or(MISSING)?;
+            info.previous = Some(key.into());
+            if let Some(limits) = limits {
+                info.limits = limits;
+            } else {
+                other.image_id = format!("sha256:{}", other.id);
+                for image in &mut self.0.images {
+                    if image.name == other.image {
+                        image.name = image.id.chars().skip(7).take(12).collect();
+                    }
+                }
+                self.0.images.push(Resource {
+                    id: other.image_id.clone(),
+                    ..resource(&other.image, "演示镜像")
+                });
+            }
+            list.push(other);
+            list.len() - 1
+        };
+        list[index].name = backup.into();
+        list[index].state = "exited".into();
+        list[index].status = "Exited (0) just now".into();
+        list[target].name = name;
+        list[target].state = "running".into();
+        list[target].status = "Up a few seconds".into();
+        Ok(list[target].id.clone())
+    }
+
     pub fn deploy(&mut self, plan: &Plan) -> Result<String, String> {
         if self.0.services.len() >= 32 {
             return Err("演示环境最多容纳 32 个容器。".into());
@@ -310,12 +453,41 @@ impl Demo {
             ..Service::default()
         };
         if let Some(path) = plan.data_path {
-            let volume = format!("perch-{}-{}", plan.name, &id[..16]);
-            self.0.volumes.push(resource(&volume, "local"));
+            let volume = plan
+                .volume
+                .clone()
+                .unwrap_or_else(|| format!("perch-{}-{}", plan.name, &id[..16]));
+            if plan.volume.is_none() {
+                self.0.volumes.push(resource(&volume, "local"));
+            }
+            s.volume_names.push(volume.clone());
             s.mounts.push(format!("{volume} → {path}"));
         }
-        if !self.0.images.iter().any(|image| image.name == plan.image) {
-            self.0.images.push(resource(plan.image, "演示镜像"));
+        let app = Installation {
+            limits: plan.limits,
+            original: plan.name.clone(),
+            image: plan.image.into(),
+            port: plan.port,
+            volume: s.volume_names.first().cloned(),
+            previous: None,
+        };
+        if let Some(name) = app.volume.clone()
+            && plan.volume.is_none()
+        {
+            self.0.saved.push(SavedVolume {
+                name,
+                app: app.clone(),
+            });
+        }
+        s.installed = Some(app);
+        if let Some(image) = self.0.images.iter().find(|image| image.name == plan.image) {
+            s.image_id = image.id.clone();
+        } else {
+            s.image_id = format!("sha256:{id}");
+            self.0.images.push(Resource {
+                id: s.image_id.clone(),
+                ..resource(plan.image, "演示镜像")
+            });
         }
         self.0.services.insert(0, s);
         Ok(id)

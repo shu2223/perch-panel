@@ -1,6 +1,6 @@
 //! The collector is independent of every page request. No daemon is needed for host charts.
 use crate::{
-    container_history::{Collector, Entry, Sample},
+    container_history::{Collector, Counts, Entry, ListIssue, Sample},
     model::Service,
 };
 use std::{
@@ -14,11 +14,16 @@ pub const STEP: u64 = 15;
 #[derive(Default)]
 pub struct History {
     pub samples: VecDeque<Sample>,
-    pub error: Option<String>,
+    pub error: Option<ListIssue>,
 }
 
 impl History {
-    fn record(&mut self, result: Result<Sample, String>) {
+    pub fn latest(&self, now: u64) -> Option<&Sample> {
+        self.samples
+            .back()
+            .filter(|s| self.error.is_none() && now.abs_diff(s.epoch) <= 45)
+    }
+    fn record(&mut self, result: Result<Sample, ListIssue>) {
         let epoch = result.as_ref().map_or_else(|_| now(), |s| s.epoch);
         if self.samples.back().is_some_and(|s| s.epoch > epoch) {
             self.samples.clear();
@@ -71,6 +76,12 @@ impl History {
             .back()
             .map_or(epoch.saturating_sub(STEP), |s| s.epoch);
         let count = ((epoch.saturating_sub(last)) / STEP).min(KEEP as u64);
+        if count == 0
+            && let Some(sample) = self.samples.back_mut()
+        {
+            // Reflect demo actions immediately without moving the sampling clock.
+            *sample = simulated(services, sample.epoch);
+        }
         for i in (0..count).rev() {
             self.record(Ok(simulated(services, epoch - i * STEP)));
         }
@@ -107,6 +118,7 @@ fn simulated(services: &[Service], epoch: u64) -> Sample {
         let memory = scale * (152. + 3. * (t / 19. + k).sin() + 2. * noise(0.1) + 14. * peak);
         let bytes = scale * (0.1 + 0.6 * noise(2.0).powi(5) + 0.4 * wave(3.1, k) + 0.65 * peak);
         entries.push(Entry {
+            issue: None,
             id: s.id.clone(),
             name: s.name.clone(),
             cpu: Some(cpu),
@@ -115,7 +127,15 @@ fn simulated(services: &[Service], epoch: u64) -> Sample {
         });
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
-    Sample { epoch, entries }
+    let mut counts = Counts::default();
+    for s in services {
+        counts.observe(&s.id, &s.name, &s.state, &s.status);
+    }
+    Sample {
+        epoch,
+        entries,
+        counts,
+    }
 }
 
 #[cfg(test)]
@@ -129,7 +149,7 @@ mod tests {
         let last = data.samples.back().unwrap();
         assert!(!last.entries.is_empty());
         assert!(!last.entries.iter().any(|c| c.name == "redis-cache"));
-        data.record(Err("offline".into()));
+        data.record(Err(ListIssue::Unavailable));
         assert!(data.error.is_some());
         data.record(Ok(Sample {
             epoch: now(),

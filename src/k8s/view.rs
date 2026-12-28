@@ -1,5 +1,6 @@
 use super::{
-    Change, Deployment, LIST_LIMIT, Listing, MAX_REPLICAS, Overview, Pod, Preview, Result, Service,
+    Change, Deployment, Filter, LIST_LIMIT, Listing, MAX_REPLICAS, Overview, Pod, Preview, Result,
+    Service,
 };
 use crate::ui::{icon, pair};
 use maud::{Html as Markup, html};
@@ -22,7 +23,7 @@ pub(super) fn setup() -> Markup {
     }
 }
 
-fn switcher(ns: &str, namespaces: &Result<Listing<String>>) -> Markup {
+fn switcher(ns: &str, namespaces: &Result<Listing<String>>, refresh: &str) -> Markup {
     html! {
         form.k-switch action="/k8s" {
             label for="ns" { "命名空间" }
@@ -38,7 +39,63 @@ fn switcher(ns: &str, namespaces: &Result<Listing<String>>) -> Markup {
                 }
             }
             button.control { "切换" }
-            a.control.square href=(url(ns)) aria-label="刷新当前命名空间" title="刷新当前命名空间" { (icon("refresh")) }
+            a.control.square href=(refresh) aria-label="刷新当前命名空间" title="刷新当前命名空间" { (icon("refresh")) }
+        }
+    }
+}
+
+impl Filter {
+    fn url(&self, ns: &str) -> String {
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query.append_pair("ns", ns);
+        if !self.q.trim().is_empty() {
+            query.append_pair("q", self.q.trim());
+        }
+        if self.attention {
+            query.append_pair("attention", "true");
+        }
+        format!("/k8s?{}", query.finish())
+    }
+
+    fn apply(&self, data: &mut Overview) {
+        let term = self.q.trim().to_lowercase();
+        let matches = |s: &str| s.to_lowercase().contains(&term);
+        let workload = |name: Option<&str>, spec: Option<&k8s_openapi::api::core::v1::PodSpec>| {
+            term.is_empty()
+                || name.is_some_and(matches)
+                || spec.is_some_and(|s| {
+                    s.containers
+                        .iter()
+                        .chain(s.init_containers.iter().flatten())
+                        .any(|c| matches(&c.name) || c.image.as_deref().is_some_and(matches))
+                })
+        };
+        if let Ok(list) = &mut data.deployments {
+            list.items.retain(|d| {
+                let (state, attention) = deployment_state(d);
+                (!self.attention || attention)
+                    && (matches(state)
+                        || workload(
+                            d.metadata.name.as_deref(),
+                            d.spec.as_ref().and_then(|s| s.template.spec.as_ref()),
+                        ))
+            });
+        }
+        if let Ok(list) = &mut data.pods {
+            list.items.retain(|p| {
+                let (state, good) = pod_state(p);
+                (!self.attention || !good)
+                    && (matches(state)
+                        || workload(p.metadata.name.as_deref(), p.spec.as_ref())
+                        || p.spec
+                            .as_ref()
+                            .and_then(|s| s.node_name.as_deref())
+                            .is_some_and(matches))
+            });
+        }
+        if let Ok(list) = &mut data.services {
+            list.items
+                .retain(|s| s.metadata.name.as_deref().is_some_and(matches));
         }
     }
 }
@@ -46,9 +103,14 @@ fn switcher(ns: &str, namespaces: &Result<Listing<String>>) -> Markup {
 pub(super) fn overview(
     context: &str,
     ns: &str,
-    data: &Overview,
+    mut data: Overview,
+    filter: &Filter,
     submitted: Option<&str>,
 ) -> Markup {
+    let filtered = filter.attention || !filter.q.trim().is_empty();
+    if filtered {
+        filter.apply(&mut data);
+    }
     html! {
         div.kstudio {
             section.panel.k-head {
@@ -59,7 +121,7 @@ pub(super) fn overview(
                         span.muted { "上下文 · " (context) }
                     }
                 }
-                (switcher(ns, &data.namespaces))
+                (switcher(ns, &data.namespaces, &filter.url(ns)))
             }
             @if let Err(e) = data.namespaces {
                 p.muted { "无法列出命名空间，可直接输入名称。" (e.1) }
@@ -69,12 +131,24 @@ pub(super) fn overview(
                     (icon("refresh")) "已提交 " (ns) "/" (name) " 的变更。请刷新查看副本和 Pod 的最新状态。"
                 }
             }
-            (section("deployments", "工作负载", "Deployment", &data.deployments,
+            div.k-toolbar {
+                form action="/k8s" role="search" {
+                    input type="hidden" name="ns" value=(ns);
+                    input type="search" name="q" placeholder="名称、镜像、节点或状态" aria-label="筛选集群资源" maxlength="64" value=(filter.q.trim());
+                    label.tick { input type="checkbox" name="attention" value="true" checked[filter.attention]; "只看需关注的工作负载和 Pod" }
+                    button.control { (icon("search")) "筛选" }
+                    @if filtered { a.control href=(url(ns)) { "清除" } }
+                }
+                a.more href="/system/logs?source=panel&q=K8s" { (icon("history")) "操作记录" }
+            }
+            (section("deployments", "工作负载", "Deployment", &data.deployments, filtered,
                 &["名称", "就绪 / 目标", "容器镜像", "调整副本数", "重启"], |d| deployment(ns,d)))
-            (section("pods", "实例", "Pod", &data.pods,
+            (section("pods", "实例", "Pod", &data.pods, filtered,
                 &["名称", "状态", "就绪容器", "重启次数", "节点", "容器日志"], |p| pod(ns,p)))
-            (section("services", "服务", "Service", &data.services,
-                &["名称", "类型", "集群 IP / 域名", "服务端口", "外部地址"], service))
+            @if !filter.attention {
+                (section("services", "服务", "Service", &data.services, filtered,
+                    &["名称", "类型", "集群 IP / 域名", "服务端口", "外部地址"], service))
+            }
         }
     }
 }
@@ -84,25 +158,71 @@ fn section<T>(
     title: &str,
     kind: &str,
     data: &Result<Listing<T>>,
+    filtered: bool,
     columns: &[&str],
     row: impl Fn(&T) -> Markup,
 ) -> Markup {
     html! {
         section.panel.k-section id=(id) {
-            h2 { (title) span { (kind) @if let Ok(list) = data { " · " (list.items.len()) @if list.truncated { "+" } } } }
+            h2 { (title) span { (kind) @if let Ok(list) = data { " · " (list.items.len()) @if list.truncated && !filtered { "+" } } } }
             @match data {
                 Err(err) => div.warn { (icon("alert")) (err.1) },
-                Ok(list) if list.items.is_empty() => p.muted { "当前命名空间没有 " (kind) "。" },
+                Ok(list) if list.items.is_empty() => p.muted {
+                    @if filtered { "已加载的 " (kind) " 中没有匹配项。" }
+                    @else { "当前命名空间没有 " (kind) "。" }
+                },
                 Ok(list) => {
                     div.k-table {
                         div.k-row.k-keys { @for key in columns { span { (key) } } }
                         @for item in &list.items { div.k-row { (row(item)) } }
                     }
-                    @if list.truncated { p.muted { "仅显示前 " (LIST_LIMIT) " 项。" } }
                 },
             }
+            @if let Ok(list) = data && list.truncated { p.muted { "仅加载前 " (LIST_LIMIT) " 项，筛选范围限于已加载的资源。" } }
         }
     }
+}
+
+fn deployment_state(d: &Deployment) -> (&str, bool) {
+    if d.metadata.deletion_timestamp.is_some() {
+        return ("终止中", true);
+    }
+    let Some(spec) = &d.spec else {
+        return ("状态未知", true);
+    };
+    let Some(status) = &d.status else {
+        return ("等待同步", true);
+    };
+    let desired = spec.replicas.unwrap_or(1);
+    if d.metadata.generation > status.observed_generation {
+        return ("等待同步", true);
+    }
+    for c in status.conditions.iter().flatten() {
+        if (c.type_ == "ReplicaFailure" && c.status == "True")
+            || (c.type_ == "Progressing" && c.status == "False")
+        {
+            return (c.reason.as_deref().unwrap_or("更新失败"), true);
+        }
+    }
+    let ready = status.ready_replicas.unwrap_or_default();
+    if spec.paused == Some(true) {
+        return ("已暂停", ready < desired);
+    }
+    if status.updated_replicas.unwrap_or_default() != desired
+        || status.replicas.unwrap_or_default() != desired
+    {
+        return ("更新中", true);
+    }
+    if desired == 0 {
+        return ("已缩至零", false);
+    }
+    if ready < desired {
+        return ("未就绪", true);
+    }
+    if status.available_replicas.unwrap_or_default() < desired {
+        return ("等待可用", true);
+    }
+    ("已就绪", false)
 }
 
 fn deployment(ns: &str, d: &Deployment) -> Markup {
@@ -118,17 +238,12 @@ fn deployment(ns: &str, d: &Deployment) -> Markup {
     let paused = spec.is_some_and(|s| s.paused == Some(true));
     let disabled = version.is_empty() || spec.is_none() || d.metadata.deletion_timestamp.is_some();
     let path = format!("/k8s/{ns}/deployments/{name}/preview");
-    let outdated = d.status.as_ref().is_none_or(|s| {
-        s.updated_replicas.unwrap_or_default() != desired
-            || s.replicas.unwrap_or_default() != desired
-            || d.metadata.generation > s.observed_generation
-    });
+    let (state, attention) = deployment_state(d);
     html! {
-        div { b { (name) } @if paused { small { "已暂停" } } @else if disabled { small { "不可操作" } } }
+        div { b { (name) } @if disabled { small { "不可操作" } } }
         div data-label="就绪 / 目标" {
-            span.status.idle[desired==0 || paused].caution[ready!=desired || outdated] {
-                i{} (ready) " / " (desired)
-                @if outdated && !paused && !disabled { " · 更新中" }
+            span.status.idle[(desired==0 || paused) && !attention].caution[attention] {
+                i{} (ready) " / " (desired) " · " (state)
             }
         }
         div.k-images data-label="容器镜像" {
@@ -172,9 +287,27 @@ fn pod_state(p: &Pod) -> (&str, bool) {
         .iter()
         .chain(&status.container_statuses)
         .flatten()
-        .filter_map(|s| s.state.as_ref()?.waiting.as_ref()?.reason.as_deref())
-        .next();
+        .find_map(|s| {
+            let state = s.state.as_ref()?;
+            if let Some(waiting) = &state.waiting {
+                return waiting.reason.as_deref();
+            }
+            state
+                .terminated
+                .as_ref()
+                .filter(|t| t.exit_code != 0)
+                .map(|t| t.reason.as_deref().unwrap_or("异常退出"))
+        });
     if let Some(reason) = waiting.or(status.reason.as_deref()) {
+        return (reason, false);
+    }
+    if let Some(reason) = status
+        .conditions
+        .iter()
+        .flatten()
+        .find(|c| c.type_ == "PodScheduled" && c.status == "False")
+        .and_then(|c| c.reason.as_deref())
+    {
         return (reason, false);
     }
     let ready = status
@@ -220,8 +353,13 @@ fn pod(ns: &str, p: &Pod) -> Markup {
             div.k-links {
                 @if let Some(spec) = spec {
                     @for c in spec.containers.iter().chain(spec.init_containers.iter().flatten()) {
-                        a href=(format!("/k8s/{ns}/pods/{name}/logs/{}",c.name)) title=(format!("查看 {name} · {} 日志",c.name)) {
+                        @let path = format!("/k8s/{ns}/pods/{name}/logs/{}",c.name);
+                        a href=(&path) title=(format!("查看 {name} · {} 日志",c.name)) {
                             (icon("list")) (&c.name)
+                        }
+                        @if status.is_some_and(|s| s.container_statuses.iter().chain(&s.init_container_statuses).flatten()
+                                .any(|item| item.name == c.name && item.restart_count > 0)) {
+                            a href=(format!("{path}?previous=true")) title=(format!("查看 {} 上一次运行的日志",c.name)) { (icon("history")) "上一次" }
                         }
                     }
                 }
@@ -261,13 +399,24 @@ fn service(s: &Service) -> Markup {
     }
 }
 
-pub(super) fn logs(context: &str, ns: &str, pod: &str, container: &str, text: &str) -> Markup {
+pub(super) fn logs(
+    context: &str,
+    ns: &str,
+    pod: &str,
+    container: &str,
+    text: &str,
+    previous: bool,
+) -> Markup {
+    let path = format!("/k8s/{ns}/pods/{pod}/logs/{container}");
     html! {
         a.back href=(format!("{}#pods",url(ns))) { (icon("back")) "返回 Pod 列表" }
         section.panel.kstudio {
             div.row.title {
-                h1 { "容器日志 · " (container) }
-                a.control href=(format!("/k8s/{ns}/pods/{pod}/logs/{container}")) { (icon("refresh")) "刷新" }
+                h1 { @if previous { "上一次运行日志 · " } @else { "容器日志 · " } (container) }
+                div.buttons {
+                    @if previous { a.control href=(&path) { "当前日志" } }
+                    a.control href=(format!("{path}?previous={previous}")) { (icon("refresh")) "刷新" }
+                }
             }
             p.muted { (context) " / " (ns) " / " (pod) }
             @if text.is_empty() { p { "暂时没有日志。" } } @else { pre { (text) } }
@@ -327,6 +476,48 @@ mod tests {
     use axum::http::StatusCode;
 
     #[test]
+    fn failed_rollouts_and_unschedulable_pods_explain_why_they_need_attention() {
+        let deployment: Deployment = serde_json::from_value(serde_json::json!({
+            "metadata":{"name":"web","generation":3},
+            "spec":{"replicas":1,"selector":{},"template":{}},
+            "status":{"observedGeneration":3, "conditions":[
+                 {"type":"Progressing","status":"False","reason":"ProgressDeadlineExceeded"}
+            ]}
+        }))
+        .unwrap();
+        assert_eq!(
+            deployment_state(&deployment),
+            ("ProgressDeadlineExceeded", true)
+        );
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "status":{"phase":"Pending","conditions":[
+                {"type":"PodScheduled","status":"False","reason":"Unschedulable"}
+            ]}
+        }))
+        .unwrap();
+        assert_eq!(pod_state(&pod), ("Unschedulable", false));
+    }
+
+    #[test]
+    fn filtered_partial_lists_disclose_the_limit_even_when_no_item_matches() {
+        let d = Demo::default();
+        let mut data = Overview {
+            namespaces: d.namespaces(),
+            deployments: d.deployments("default"),
+            pods: d.pods("default"),
+            services: d.services("default"),
+        };
+        data.pods.as_mut().unwrap().truncated = true;
+        let filter = Filter {
+            q: "missing&<unsafe>".into(),
+            ..Default::default()
+        };
+        let page = overview("demo", "default", data, &filter, None).into_string();
+        assert!(page.contains("仅加载前 200 项") && page.contains("已加载的 Pod 中没有匹配项"));
+        assert!(page.contains("missing%26%3Cunsafe%3E") && !page.contains("<unsafe>"));
+    }
+
+    #[test]
     fn limited_role_can_enter_namespace_and_read_permitted_sections() {
         let d = Demo::default();
         let denied = Error(StatusCode::FORBIDDEN, "权限不足");
@@ -336,11 +527,19 @@ mod tests {
             pods: d.pods("default"),
             services: Err(denied),
         };
-        let page = overview("<untrusted>", "default", &data, None).into_string();
+        let page = overview("<untrusted>", "default", data, &Filter::default(), None).into_string();
         assert!(page.contains("&lt;untrusted&gt;") && page.contains("input id=\"ns\""));
         assert!(page.contains("权限不足") && page.contains("CrashLoopBackOff"));
         assert!(!page.contains("当前命名空间没有 Service"));
-        let log = logs("local", "test", "pod", "app", "<script>alert(1)</script>").into_string();
+        let log = logs(
+            "local",
+            "test",
+            "pod",
+            "app",
+            "<script>alert(1)</script>",
+            false,
+        )
+        .into_string();
         assert!(log.contains("&lt;script&gt;") && !log.contains("<script>"));
     }
 }

@@ -300,6 +300,51 @@ fn docker_panel(
         },
     )
 }
+pub(crate) fn process(points: &[(u64, Option<f32>, u64)], live: bool) -> Html {
+    let plot = |unit: Unit, label: &'static str, color: &'static str| {
+        let frames: Vec<_> = points
+            .iter()
+            .map(|(epoch, cpu, mem)| Frame {
+                epoch: *epoch,
+                values: vec![if unit == Unit::Percent {
+                    cpu.map(f64::from)
+                } else {
+                    Some(*mem as f64)
+                }],
+            })
+            .collect();
+        let count = frames
+            .iter()
+            .filter(|f| f.values[0].is_some())
+            .take(2)
+            .count();
+        if !live && count < 2 {
+            return empty("记录已结束，样本不足");
+        }
+        if count == 0 {
+            return empty(if unit == Unit::Percent {
+                "正在等待完整的 CPU 采样间隔…"
+            } else {
+                "正在等待第一个内存样本…"
+            });
+        }
+        Chart {
+            labels: vec![(label, color)],
+            unit,
+            stack: false,
+            fixed: None,
+            frames,
+        }
+        .draw(3)
+    };
+    html! {
+        div.charts{
+            (panel("process-cpu","CPU 使用率","按整机容量计算",html!{},plot(Unit::Percent,"CPU","blue")))
+            (panel("process-memory","内存占用","常驻内存",html!{},plot(Unit::Bytes,"内存","green")))
+        }
+    }
+}
+
 pub fn grid(view: &Reading, data: &History, opt: &Options) -> Html {
     let h = &view.host;
     let from = view.epoch.saturating_sub(opt.minutes() as u64 * 60);
@@ -493,7 +538,6 @@ pub fn grid(view: &Reading, data: &History, opt: &Options) -> Html {
         .take_while(|sample| sample.epoch >= from)
         .any(|s| !s.entries.is_empty());
     html! {
-        @if containers && data.error.is_some(){div.warn{(icon("alert"))"Docker 采样中断，容器图表仅显示之前的记录。"}}
         div.charts.single[opt.single()] {
             (cpu)
             @if containers{(docker_panel(data,opt,from,"docker-cpu","Docker CPU 使用率",Unit::Percent))}
@@ -505,7 +549,7 @@ pub fn grid(view: &Reading, data: &History, opt: &Options) -> Html {
             (crate::ui::processes(h))
             @if !containers{
                 section.panel.nodocker{h2{"Docker"}
-                    p.muted{@if data.error.is_some(){"Docker 统计未连接，主机监控仍可使用。"}@else if data.samples.is_empty(){"正在检查本机 Docker…"}@else{"当前没有运行中容器的采样数据。"}}
+                    p.muted{@if data.error==Some(crate::container_history::ListIssue::Timeout){"正在等待 Docker 恢复响应，主机监控仍可使用。"}@else if data.error.is_some(){"Docker 统计未连接，主机监控仍可使用。"}@else if data.samples.is_empty(){"正在检查本机 Docker…"}@else{"当前没有运行中容器的采样数据。"}}
                     a.control href="/docker"{"查看 Docker"(icon("right"))}
                 }
             }

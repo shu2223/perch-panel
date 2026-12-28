@@ -1,5 +1,10 @@
 //! Local-only by default. A proxy deployment pins a single external HTTPS origin.
+mod access;
+mod manage;
 use crate::{App, ui};
+#[cfg(target_os = "linux")]
+pub(crate) use access::digest;
+use access::*;
 use axum::{
     Form,
     extract::{Request, State},
@@ -7,6 +12,7 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
 };
+pub(crate) use manage::routes;
 use serde::Deserialize;
 use std::{
     collections::VecDeque,
@@ -25,11 +31,10 @@ pub fn random_key() -> String {
 }
 
 pub struct Gate {
-    token: String,
+    access: Mutex<Access>,
+    saved: tokio::sync::Mutex<u64>,
     origins: Vec<String>,
     secure: bool,
-    sessions: Mutex<VecDeque<(String, Instant)>>,
-    attempts: Mutex<VecDeque<Instant>>,
 }
 impl Gate {
     pub fn new(port: u16, token: String, origin: Option<String>) -> Result<Self, String> {
@@ -50,12 +55,20 @@ impl Gate {
             ]
         };
         Ok(Self {
-            token,
+            access: Mutex::new(Access::new(&token)),
+            saved: Default::default(),
             origins,
             secure,
-            sessions: Mutex::default(),
-            attempts: Mutex::default(),
         })
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn authority(&self) -> &str {
+        self.origins[0]
+            .split_once("://")
+            .map_or("", |(_, host)| host)
+    }
+    pub(crate) fn uses_https(&self) -> bool {
+        self.secure
     }
     fn accepts(&self, headers: &HeaderMap, write: bool) -> bool {
         let Some(host) = text(headers, "host") else {
@@ -76,18 +89,15 @@ impl Gate {
         let Some(id) = session_id(headers) else {
             return false;
         };
-        self.sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(key, t)| t.elapsed() < TTL && key == id)
+        self.access.lock().unwrap().lookup(id).is_some()
     }
-    fn issue(&self, key: String) {
-        let mut list = self.sessions.lock().unwrap();
-        while list.len() >= 8 {
-            list.pop_front();
-        }
-        list.push_back((key, Instant::now()));
+
+    /// Link a pending operation to this login without retaining its cookie.
+    pub(crate) fn session_tag(&self, headers: &HeaderMap) -> Option<String> {
+        let id = session_id(headers)?;
+        let mut access = self.access.lock().unwrap();
+        let current = access.lookup(id)?;
+        Some(access.sessions[current].tag.clone())
     }
 }
 fn text<'a>(headers: &'a HeaderMap, field: &str) -> Option<&'a str> {
@@ -133,6 +143,18 @@ pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Respon
             .into_response()
     } else if !public && !app.demo() && !app.gate.signed_in(req.headers()) {
         Redirect::to("/login").into_response()
+    } else if req.method() == axum::http::Method::POST
+        && !matches!(path, "/login" | "/logout" | "/theme" | "/system/panel")
+    {
+        if let Some(_guard) = app.node.control.activity() {
+            LIGHT.scope(light(req.headers()), next.run(req)).await
+        } else {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "面板正在切换版本，请稍后刷新。",
+            )
+                .into_response()
+        }
     } else {
         LIGHT.scope(light(req.headers()), next.run(req)).await
     };
@@ -150,30 +172,36 @@ pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Respon
 pub struct Login {
     token: String,
 }
-pub async fn login(State(app): State<App>, Form(form): Form<Login>) -> Response {
+pub async fn login(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<Login>,
+) -> Response {
     if app.demo() {
         return Redirect::to("/").into_response();
     }
-    let mut attempts = app.gate.attempts.lock().unwrap();
-    attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
-    if attempts.len() >= 8 {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            ui::login("尝试过于频繁，请在一分钟后重试。"),
-        )
-            .into_response();
-    }
-    if form.token.trim() != app.gate.token {
-        attempts.push_back(Instant::now());
-        return (
-            StatusCode::UNAUTHORIZED,
-            ui::login("访问密钥不正确，请检查后重试。"),
-        )
-            .into_response();
-    }
-    attempts.clear();
-    let key = random_key();
-    app.gate.issue(key.clone());
+    let client = Client::from_agent(text(&headers, "user-agent").unwrap_or_default());
+    let result = app
+        .gate
+        .access
+        .lock()
+        .unwrap()
+        .sign_in(&form.token, client, session_id(&headers));
+    app.gate.flush(&app.node.records.access).await;
+    let key = match result {
+        Ok(key) => key,
+        Err(THROTTLED) => {
+            return (StatusCode::TOO_MANY_REQUESTS, ui::login(THROTTLED)).into_response();
+        }
+        Err(WAIT) => return (StatusCode::SERVICE_UNAVAILABLE, ui::login(WAIT)).into_response(),
+        Err(_) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                ui::login("访问密钥不正确，请检查后重试。"),
+            )
+                .into_response();
+        }
+    };
     (
         [(header::SET_COOKIE, app.gate.cookie(&key, TTL.as_secs()))],
         Redirect::to("/"),
@@ -182,7 +210,8 @@ pub async fn login(State(app): State<App>, Form(form): Form<Login>) -> Response 
 }
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> Response {
     if let Some(id) = session_id(&headers) {
-        app.gate.sessions.lock().unwrap().retain(|(k, _)| k != id)
+        app.gate.access.lock().unwrap().sign_out(id);
+        app.gate.flush(&app.node.records.access).await;
     }
     (
         [(header::SET_COOKIE, app.gate.cookie("", 0))],

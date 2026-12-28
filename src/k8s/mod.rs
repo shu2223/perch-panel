@@ -7,9 +7,9 @@ use crate::{App, auth, ui};
 use axum::{
     Form, Router,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::get,
 };
 use k8s_openapi::api::{
     apps::v1::Deployment,
@@ -58,6 +58,7 @@ enum Change {
 // The namespace, workload, resource version and operation stay together.
 struct Preview {
     ticket: String,
+    owner: String,
     created: Instant,
     ns: String,
     name: String,
@@ -80,7 +81,31 @@ pub struct Studio {
     pending: Mutex<VecDeque<(Step, Preview)>>,
 }
 
+pub(crate) enum Setup {
+    Demo,
+    Disabled,
+    Pending,
+    Invalid,
+    Loaded,
+}
+
 impl Studio {
+    /// Read only configuration presence and cached initialization state. The
+    /// checks page must never contact a cluster or load credential files.
+    pub(crate) fn setup(&self) -> Setup {
+        match self.backend.get() {
+            Some(Ok(Some(Backend::Demo(_)))) => Setup::Demo,
+            Some(Ok(Some(Backend::Live(_)))) => Setup::Loaded,
+            Some(Err(_)) => Setup::Invalid,
+            Some(Ok(None)) => Setup::Disabled,
+            None => match client::Source::from_env() {
+                Ok(None) => Setup::Disabled,
+                Ok(Some(_)) => Setup::Pending,
+                Err(_) => Setup::Invalid,
+            },
+        }
+    }
+
     pub fn new(demo: bool) -> Self {
         Self {
             backend: if demo {
@@ -113,17 +138,25 @@ impl Studio {
         queue.push_back((step, preview));
     }
 
-    fn consume(&self, step: Step, ticket: &str) -> Result<Preview> {
+    fn consume(&self, step: Step, ticket: &str, owner: &str) -> Result<Preview> {
         let mut queue = self.pending.lock().unwrap();
         let index = queue
             .iter()
-            .position(|(s, item)| *s == step && item.ticket == ticket)
+            .position(|(s, item)| *s == step && item.ticket == ticket && item.owner == owner)
             .ok_or(STALE)?;
         queue
             .remove(index)
             .map(|(_, item)| item)
             .filter(|item| item.created.elapsed() < PREVIEW_TTL)
             .ok_or(STALE)
+    }
+}
+
+fn owner(app: &App, headers: &HeaderMap) -> Result<String> {
+    if app.demo() {
+        Ok("demo".into())
+    } else {
+        app.gate.session_tag(headers).ok_or(STALE)
     }
 }
 
@@ -193,10 +226,10 @@ impl Backend {
         }
     }
 
-    async fn logs(&self, ns: &str, pod: &str, container: &str) -> Result<String> {
+    async fn logs(&self, ns: &str, pod: &str, container: &str, previous: bool) -> Result<String> {
         match self {
-            Self::Live(c) => timed(c.logs(ns, pod, container)).await,
-            Self::Demo(sim) => sim.lock().unwrap().logs(ns, pod, container),
+            Self::Live(c) => timed(c.logs(ns, pod, container, previous)).await,
+            Self::Demo(sim) => sim.lock().unwrap().logs(ns, pod, container, previous),
         }
     }
 }
@@ -205,8 +238,23 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/k8s", get(index))
         .route("/k8s/{ns}/pods/{pod}/logs/{container}", get(logs))
-        .route("/k8s/{ns}/deployments/{name}/preview", post(preview))
-        .route("/k8s/confirm", post(confirm))
+        .route(
+            "/k8s/{ns}/deployments/{name}/preview",
+            get(back_to_namespace).post(preview),
+        )
+        .route(
+            "/k8s/confirm",
+            get(|| async { Redirect::to("/k8s") }).post(confirm),
+        )
+}
+
+// A theme change navigates back with GET even when the previous page was a POST.
+async fn back_to_namespace(Path((ns, _)): Path<(String, String)>) -> Redirect {
+    if valid_name(&ns, false) {
+        Redirect::to(&view::url(&ns))
+    } else {
+        Redirect::to("/k8s")
+    }
 }
 
 fn valid_name(value: &str, dotted: bool) -> bool {
@@ -240,13 +288,28 @@ fn failure(app: &App, err: Error, ns: Option<&str>) -> Response {
     (err.0, render(app, content)).into_response()
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Filter {
     ns: Option<String>,
     receipt: Option<String>,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    attention: bool,
 }
 
-async fn index(State(app): State<App>, Query(filter): Query<Filter>) -> Response {
+async fn index(
+    State(app): State<App>,
+    Query(filter): Query<Filter>,
+    headers: HeaderMap,
+) -> Response {
+    if filter.q.chars().count() > 64 {
+        return failure(
+            &app,
+            Error(StatusCode::BAD_REQUEST, "筛选词不能超过 64 个字符。"),
+            filter.ns.as_deref(),
+        );
+    }
     let cluster = match app.studio.backend().await {
         Ok(Some(c)) => c,
         Ok(None) => return render(&app, view::setup()),
@@ -278,20 +341,33 @@ async fn index(State(app): State<App>, Query(filter): Query<Filter>) -> Response
     let data = cluster.overview(ns).await;
     let receipt = filter
         .receipt
-        .and_then(|id| app.studio.consume(Step::Receipt, &id).ok())
+        .as_deref()
+        .and_then(|id| {
+            app.studio
+                .consume(Step::Receipt, id, &owner(&app, &headers).ok()?)
+                .ok()
+        })
         .filter(|p| p.ns == ns);
     let content = view::overview(
         cluster.context(),
         ns,
-        &data,
+        data,
+        &filter,
         receipt.as_ref().map(|p| p.name.as_str()),
     );
     render(&app, content)
 }
 
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    previous: bool,
+}
+
 async fn logs(
     State(app): State<App>,
     Path((ns, pod, container)): Path<(String, String, String)>,
+    Query(query): Query<LogQuery>,
 ) -> Response {
     if !valid_name(&ns, false) || !valid_name(&pod, true) || !valid_name(&container, false) {
         return failure(
@@ -306,8 +382,15 @@ async fn logs(
             .backend()
             .await?
             .ok_or(Error(StatusCode::SERVICE_UNAVAILABLE, "尚未连接集群。"))?;
-        let text = c.logs(&ns, &pod, &container).await?;
-        Ok(view::logs(c.context(), &ns, &pod, &container, &text))
+        let text = c.logs(&ns, &pod, &container, query.previous).await?;
+        Ok(view::logs(
+            c.context(),
+            &ns,
+            &pod,
+            &container,
+            &text,
+            query.previous,
+        ))
     }
     .await;
     match result {
@@ -362,6 +445,7 @@ impl Edit {
 async fn preview(
     State(app): State<App>,
     Path((ns, name)): Path<(String, String)>,
+    headers: HeaderMap,
     Form(edit): Form<Edit>,
 ) -> Response {
     if !valid_name(&ns, false) || !valid_name(&name, true) {
@@ -377,6 +461,7 @@ async fn preview(
         let change = edit.change(&workload)?;
         let p = Preview {
             ticket: auth::random_key(),
+            owner: owner(&app, &headers)?,
             created: Instant::now(),
             ns: ns.clone(),
             name,
@@ -400,7 +485,11 @@ struct Confirmation {
     confirm: Option<String>,
 }
 
-async fn confirm(State(app): State<App>, Form(form): Form<Confirmation>) -> Response {
+async fn confirm(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<Confirmation>,
+) -> Response {
     if form.confirm.as_deref() != Some("yes") {
         return failure(
             &app,
@@ -408,11 +497,25 @@ async fn confirm(State(app): State<App>, Form(form): Form<Confirmation>) -> Resp
             None,
         );
     }
-    let mut p = match app.studio.consume(Step::Confirm, &form.ticket) {
+    let mut p = match owner(&app, &headers)
+        .and_then(|tag| app.studio.consume(Step::Confirm, &form.ticket, &tag))
+    {
         Ok(p) => p,
         Err(err) => return failure(&app, err, None),
     };
     let result = async { app.studio.backend().await?.ok_or(STALE)?.change(&p).await }.await;
+    let action = match p.change {
+        Change::Scale(n) => format!("调整至 {n} 个副本"),
+        Change::Restart => "重启".to_string(),
+    };
+    // The API acknowledgement is not a claim that the rollout is healthy.
+    app.node.ops.record(
+        format!(
+            "K8s · Deployment {}/{} · 提交变更（{}）",
+            p.ns, p.name, action
+        ),
+        result.is_ok(),
+    );
     if let Err(err) = result {
         return failure(&app, err, Some(&p.ns));
     }
@@ -435,6 +538,7 @@ mod tests {
             Step::Confirm,
             Preview {
                 ticket: "expired".into(),
+                owner: "demo".into(),
                 ns: "default".into(),
                 name: "web".into(),
                 version: "1".into(),
@@ -442,6 +546,6 @@ mod tests {
                 created: Instant::now() - PREVIEW_TTL,
             },
         );
-        assert!(studio.consume(Step::Confirm, "expired").is_err());
+        assert!(studio.consume(Step::Confirm, "expired", "demo").is_err());
     }
 }

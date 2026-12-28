@@ -7,10 +7,11 @@ use serde_json::Value;
 
 #[test]
 fn configuration_is_explicit_and_unambiguous() {
-    assert!(Cluster::load(None, None).unwrap().is_none());
-    assert!(Cluster::load(None, Some("0".into())).unwrap().is_none());
-    assert!(Cluster::load(None, Some("typo".into())).is_err());
-    assert!(Cluster::load(Some("test".into()), Some("1".into())).is_err());
+    assert!(Source::select(Some("".into()), None).is_err());
+    assert!(Source::select(None, None).unwrap().is_none());
+    assert!(Source::select(None, Some("0".into())).unwrap().is_none());
+    assert!(Source::select(None, Some("typo".into())).is_err());
+    assert!(Source::select(Some("test".into()), Some("1".into())).is_err());
 }
 
 #[tokio::test]
@@ -76,6 +77,9 @@ async fn fake_api(
             ] {
                 assert!(query.contains(expected));
             }
+            if query.contains("previous=true") {
+                return (StatusCode::OK, "prior instance".to_string());
+            }
             return (StatusCode::OK, "x".repeat(LOG_LIMIT + 100));
         }
         "/apis/apps/v1/namespaces/dev/deployments/web" => {
@@ -124,8 +128,18 @@ async fn loopback_checks_scoping_logs_and_conditional_patches() {
     assert_eq!(deployments.items[0].metadata.name.as_deref(), Some("web"));
     let item = cluster.deployment("dev", "web").await.unwrap();
     assert_eq!(item.metadata.resource_version.as_deref(), Some("7"));
-    let logs = cluster.logs("dev", "web-123", "sidecar").await.unwrap();
+    let logs = cluster
+        .logs("dev", "web-123", "sidecar", false)
+        .await
+        .unwrap();
     assert_eq!(logs.len(), LOG_LIMIT);
+    assert_eq!(
+        cluster
+            .logs("dev", "web-123", "sidecar", true)
+            .await
+            .unwrap(),
+        "prior instance"
+    );
     let denied = cluster.pods("other").await.err().unwrap();
     assert_eq!(denied.0, StatusCode::FORBIDDEN);
     assert!(!denied.1.contains("private error"));
