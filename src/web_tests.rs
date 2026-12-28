@@ -87,6 +87,8 @@ async fn auth_required_for_host_and_docker_and_revoked_on_logout() {
         "/docker/c/a",
         "/k8s",
         "/k8s/default/pods/web/logs/nginx",
+        "/k8s/default/resources",
+        "/k8s/default/yaml",
         "/files",
         "/files/download?path=doc",
     ] {
@@ -2580,4 +2582,114 @@ async fn studio_checks_actions_bounds_and_object_version_before_preview() {
     assert_eq!(submitted.status(), StatusCode::SEE_OTHER);
     let updated = body(send(&app, "/k8s", None, ORIGIN, "").await).await;
     assert!(updated.contains("web-7b9fd68b5f-p4c01"));
+}
+
+#[tokio::test]
+async fn cluster_switch_and_node_tickets_never_follow_a_different_tab() {
+    let app = panel(true);
+    let get = async |url: &str| body(send(&app, url, None, ORIGIN, "").await).await;
+    let post = async |url: &str, form: &str| send(&app, url, Some(form), ORIGIN, "").await;
+    let lab = "/k8s/default/resources?cluster=perch-lab";
+    let default = "/k8s/default/resources";
+    let path = "/k8s/default/nodes/worker-01/preview?cluster=perch-lab";
+    let overview = get("/k8s?cluster=perch-lab").await;
+    assert!(overview.contains("nginx:alpine") && !overview.contains("CrashLoopBackOff"));
+    assert!(
+        overview.contains("/logs/metrics?cluster=perch-lab")
+            && overview.contains("preview?cluster=perch-lab")
+    );
+    assert_eq!(
+        send(&app, "/k8s?cluster=not-enabled", None, ORIGIN, "")
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let snapshot = send(&app, "/k8s/default/resources?auto=true", None, ORIGIN, "").await;
+    assert_eq!(snapshot.headers()["refresh"], "30");
+    let html = body(snapshot).await;
+    assert!(html.contains("820 m / 4000 m") && html.contains("36 m") && html.contains("152.0 MiB"));
+    let review = async || {
+        let page = body(post(path, "stop=true&version=42").await).await;
+        assert!(page.contains("确认暂停调度") && page.contains("perch-lab"));
+        format!("ticket={}&confirm=yes", field(&page, "ticket"))
+    };
+    let a = review().await;
+    let b = review().await;
+    assert!(!get(lab).await.contains("恢复调度"));
+    let res = post("/k8s/confirm?cluster=perch-demo", &a).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let dest = res.headers()[header::LOCATION].to_str().unwrap();
+    assert!(dest.contains("cluster=perch-lab") && get(dest).await.contains("已提交节点 worker-01"));
+    assert!(get(lab).await.contains("恢复调度") && !get(default).await.contains("恢复调度"));
+    for stale in [&a, &b] {
+        assert_eq!(post(COMMIT, stale).await.status(), StatusCode::CONFLICT)
+    }
+    let resume = body(post(path, "stop=false&version=43").await).await;
+    assert_eq!(
+        post(
+            COMMIT,
+            &format!("ticket={}&confirm=yes", field(&resume, "ticket"))
+        )
+        .await
+        .status(),
+        StatusCode::SEE_OTHER
+    );
+    assert!(!get(lab).await.contains("恢复调度"));
+}
+
+#[tokio::test]
+async fn yaml_create_update_is_scoped_single_use_and_not_written_to_history() {
+    let app = panel(true);
+    let path = "/k8s/sandbox/yaml?cluster=perch-lab";
+    let index = "/k8s?ns=sandbox&cluster=perch-lab";
+    let post = async |url: &str, form: &str| send(&app, url, Some(form), ORIGIN, "").await;
+    let get = async |url: &str| body(send(&app, url, None, ORIGIN, "").await).await;
+    let yaml = |port| {
+        format!(
+            "apiVersion: v1\nkind: Service\nmetadata:\n  name: public\n  annotations:\n    note: private-example\nspec:\n  ports:\n    - port: {port}\n"
+        )
+    };
+    let encode = |input: &str| {
+        form_urlencoded::Serializer::new(String::new())
+            .append_pair("manifest", input)
+            .finish()
+    };
+    let preview = async |port, verb: &str| {
+        let page = body(post(path, &encode(&yaml(port))).await).await;
+        assert!(
+            page.contains(verb) && page.contains("perch-lab") && !page.contains("private-example")
+        );
+        format!("ticket={}&confirm=yes", field(&page, "ticket"))
+    };
+    let a = preview(8101, "创建").await;
+    let b = preview(8102, "创建").await;
+    assert!(!get(index).await.contains("8101/TCP"));
+    assert_eq!(post(COMMIT, &a).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(post(COMMIT, &b).await.status(), StatusCode::CONFLICT);
+    assert!(get(index).await.contains("8101/TCP"));
+    assert!(!get("/k8s?ns=sandbox").await.contains("8101/TCP"));
+    let a = preview(8102, "更新").await;
+    let b = preview(8103, "更新").await;
+    assert_eq!(post(COMMIT, &a).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(post(COMMIT, &b).await.status(), StatusCode::CONFLICT);
+    assert!(get(index).await.contains("8102/TCP"));
+    assert_eq!(
+        post(
+            path,
+            &encode(&yaml(80).replace("name: public", "name: public\n  namespace: default"))
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let logs = get("/system/logs?source=panel&q=K8s").await;
+    assert!(
+        logs.contains("perch-lab · Service sandbox/public") && !logs.contains("private-example")
+    );
+    let large = format!("# {}\n{}", "x".repeat(6100), yaml(8104));
+    assert_eq!(post(path, &encode(&large)).await.status(), StatusCode::OK);
+    assert_eq!(
+        post(path, &encode(&"x".repeat(65537))).await.status(),
+        StatusCode::BAD_REQUEST
+    );
 }

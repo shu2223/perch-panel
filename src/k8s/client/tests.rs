@@ -154,3 +154,107 @@ async fn loopback_checks_scoping_logs_and_conditional_patches() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn kubeconfig_exposes_only_named_contexts_and_their_own_namespaces() {
+    let file: Kubeconfig=serde_json::from_value(json!({
+        "apiVersion":"v1","kind":"Config","current-context":"blue",
+        "contexts":[
+            {"name":"blue","context":{"cluster":"one","namespace":"dev","user":"viewer"}},
+            {"name":"green/test & admin","context":{"cluster":"two","namespace":"prod","user":"viewer"}}
+        ],
+        "clusters":[{"name":"one","cluster":{"server":"https://one.invalid"}},
+            {"name":"two","cluster":{"server":"https://two.invalid"}}],
+        "users":[{"name":"viewer","user":{"token":"fake-test-token"}}]
+    })).unwrap();
+    assert_eq!(Cluster::contexts(file.clone(), "").unwrap().len(), 1);
+    assert!(Cluster::contexts(file.clone(), "unknown").is_err());
+    let clusters = Cluster::contexts(file, "blue,green/test & admin").unwrap();
+    assert_eq!(
+        (&*clusters[0].namespace, &*clusters[1].namespace),
+        ("dev", "prod")
+    );
+    assert_eq!(
+        crate::k8s::view::link("/k8s?ns=prod".into(), Some(&clusters[1].context)),
+        "/k8s?ns=prod&cluster=green%2Ftest+%26+admin"
+    );
+}
+
+#[tokio::test]
+async fn metrics_negotiation_and_api_dry_runs_preserve_method_version_and_scope() {
+    use crate::k8s::manifest::Plan;
+    use std::sync::{Arc, Mutex};
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let saved = records.clone();
+    let app=Router::new().fallback(move |method:Method,uri:Uri,headers:HeaderMap,body:String|{
+        let saved=saved.clone();
+        async move{
+            let missing=(StatusCode::NOT_FOUND,json!({"kind":"Status","apiVersion":"v1","status":"Failure","code":404,"reason":"NotFound","message":"private"}).to_string());
+            if method==Method::GET{
+                let value=match uri.path(){
+                    "/apis/metrics.k8s.io/v1/nodes"=>return missing,
+                    "/apis/metrics.k8s.io/v1beta1/nodes"=>json!({"items":[{"usage":{"cpu":"90m"}}]}),
+                    "/apis/metrics.k8s.io/v1/namespaces/dev/pods"=>json!({"items":[{"metadata":{"name":"sample"}}]}),
+                    "/api/v1/namespaces/dev/services/new"=>return missing,
+                    "/api/v1/namespaces/dev/services/old"=>json!({"metadata":{"name":"old","resourceVersion":"806"}}),
+                    _=>return (StatusCode::FORBIDDEN,"forbidden".into()),
+                };
+                return (StatusCode::OK,value.to_string());
+            }
+            let data:Value=serde_json::from_str(&body).unwrap();
+            saved.lock().unwrap().push((method,uri,headers[header::CONTENT_TYPE].to_str().unwrap().to_owned(),data));
+            (StatusCode::OK,"{}".to_owned())
+        }
+    });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let c = Cluster {
+        context: "test".into(),
+        namespace: "dev".into(),
+        client: Client::try_from(Config::new(url.parse().unwrap())).unwrap(),
+    };
+    assert_eq!(
+        c.metrics(None).await.unwrap().items[0]["usage"]["cpu"],
+        "90m"
+    );
+    assert_eq!(
+        c.metrics(Some("dev")).await.unwrap().items[0]["metadata"]["name"],
+        "sample"
+    );
+    assert!(c.metrics(Some("denied")).await.is_err());
+    for name in ["new", "old"] {
+        let doc = format!(
+            "apiVersion: v1\nkind: Service\nmetadata: {{name: {name}}}\nspec: {{ports: [{{port: 80}}]}}"
+        );
+        let mut plan = Plan::parse("dev", &doc).unwrap();
+        c.review(&mut plan).await.unwrap();
+        c.submit(&plan, false).await.unwrap();
+    }
+    c.schedule("worker-1", "17", true).await.unwrap();
+    server.abort();
+    let rec = records.lock().unwrap();
+    assert_eq!(rec.len(), 5);
+    for (i, (method, uri, kind, doc)) in rec[..4].iter().enumerate() {
+        let query = uri.query().unwrap();
+        assert_eq!(query.contains("dryRun=All"), i % 2 == 0);
+        assert!(query.contains("fieldValidation=Strict") && !query.contains("force="));
+        assert_eq!(doc["metadata"]["namespace"], "dev");
+        assert_eq!(doc["spec"]["ports"][0]["port"], 80);
+        if i < 2 {
+            assert_eq!(method, Method::POST);
+            assert_eq!(uri.path(), "/api/v1/namespaces/dev/services");
+            assert!(doc["metadata"].get("resourceVersion").is_none());
+        } else {
+            assert_eq!(method, Method::PATCH);
+            assert_eq!(uri.path(), "/api/v1/namespaces/dev/services/old");
+            assert_eq!(kind, "application/apply-patch+yaml");
+            assert_eq!(doc["metadata"]["resourceVersion"], "806");
+        }
+    }
+    assert_eq!(rec[4].1.path(), "/api/v1/nodes/worker-1");
+    assert_eq!(
+        rec[4].3,
+        json!({"metadata":{"resourceVersion":"17"},"spec":{"unschedulable":true}})
+    );
+}

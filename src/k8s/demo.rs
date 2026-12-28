@@ -18,12 +18,21 @@ use k8s_openapi::{
 const NAMESPACES: [&str; 3] = ["default", "monitoring", "sandbox"];
 const MISSING: Error = Error(StatusCode::NOT_FOUND, "演示资源不存在，请刷新列表。");
 
-pub(super) struct Demo(Vec<Workload>);
+use super::{STALE, manifest::Plan, resources::Snapshot};
+use k8s_openapi::{api::core::v1::Node, jiff::Timestamp};
+use serde_json::json;
+
+pub(super) struct Demo {
+    apps: Vec<Workload>,
+    nodes: Vec<Node>,
+    services: Vec<Service>,
+}
 
 struct Workload {
-    ns: &'static str,
-    name: &'static str,
-    image: &'static str,
+    ns: String,
+    name: String,
+    image: String,
+    imported: Option<Deployment>,
     port: i32,
     replicas: i32,
     id: usize,
@@ -46,13 +55,14 @@ impl Default for Demo {
                 1,
             ),
         ];
-        Self(
-            apps.into_iter()
+        Self{
+            apps:apps.into_iter()
                 .enumerate()
                 .map(|(id, (ns, name, image, port, replicas))| Workload {
-                    ns,
-                    name,
-                    image,
+                    ns:ns.into(),
+                    name:name.into(),
+                    image:image.into(),
+                    imported:None,
                     port,
                     replicas,
                     id,
@@ -60,21 +70,34 @@ impl Default for Demo {
                     rollout: 0,
                 })
                 .collect(),
-        )
+            services:vec![],
+            nodes:(1..=3).map(|i|serde_json::from_value(json!({
+                "metadata":{"name":format!("worker-0{i}"),"resourceVersion":"42"},
+                "spec":{"unschedulable":false},
+                "status":{"allocatable":{"cpu":"4","memory":"8Gi"},"conditions":[{"type":"Ready","status":"True"}]}
+            })).unwrap()).collect()
+        }
     }
 }
 
 impl Workload {
     fn metadata(&self) -> ObjectMeta {
         ObjectMeta {
-            name: Some(self.name.into()),
-            namespace: Some(self.ns.into()),
-            labels: Some([("app".into(), self.name.into())].into()),
+            name: Some(self.name.clone()),
+            namespace: Some(self.ns.clone()),
+            labels: Some([("app".into(), self.name.clone())].into()),
             ..Default::default()
         }
     }
 
     fn pod_spec(&self) -> PodSpec {
+        if let Some(spec) = self
+            .imported
+            .as_ref()
+            .and_then(|d| d.spec.as_ref()?.template.spec.clone())
+        {
+            return spec;
+        }
         let container = |name: &str, image: &str| Container {
             name: name.into(),
             image: Some(image.into()),
@@ -82,11 +105,11 @@ impl Workload {
         };
         let containers = if self.name == "web" {
             vec![
-                container("nginx", self.image),
+                container("nginx", &self.image),
                 container("metrics", "nginx/nginx-prometheus-exporter:1.4"),
             ]
         } else {
-            vec![container(self.name, self.image)]
+            vec![container(&self.name, &self.image)]
         };
         PodSpec {
             containers,
@@ -103,7 +126,7 @@ impl Workload {
         metadata.resource_version = Some(self.version.to_string());
         let labels = metadata.labels.clone();
         let ready = if self.failing() { 0 } else { self.replicas };
-        Deployment {
+        let mut d = Deployment {
             metadata,
             spec: Some(DeploymentSpec {
                 replicas: Some(self.replicas),
@@ -127,7 +150,14 @@ impl Workload {
                 updated_replicas: Some(self.replicas),
                 ..Default::default()
             }),
+        };
+        if let Some(imported) = &self.imported {
+            d.spec = imported.spec.clone();
+            if let Some(s) = &mut d.spec {
+                s.replicas = Some(self.replicas)
+            }
         }
+        d
     }
 
     fn pod(&self, ordinal: i32) -> Pod {
@@ -194,7 +224,10 @@ impl Workload {
                 }]),
                 ..Default::default()
             }),
-            metadata,
+            metadata: ObjectMeta {
+                resource_version: Some("1".into()),
+                ..metadata
+            },
             ..Default::default()
         }
     }
@@ -209,11 +242,130 @@ fn listing<T>(items: impl Iterator<Item = T>) -> Result<Listing<T>> {
 }
 
 impl Demo {
+    pub(super) fn lab() -> Self {
+        let mut d = Self::default();
+        d.apps.retain(|w| w.name != "worker");
+        d.apps[0].image = "nginx:alpine".into();
+        d.apps[0].replicas = 1;
+        d
+    }
+
+    pub(super) fn node(&self, name: &str) -> Result<Node> {
+        self.nodes
+            .iter()
+            .find(|n| n.metadata.name.as_deref() == Some(name))
+            .cloned()
+            .ok_or(MISSING)
+    }
+
+    pub(super) fn schedule(&mut self, name: &str, version: &str, stop: bool) -> Result<()> {
+        let n = self
+            .nodes
+            .iter_mut()
+            .find(|n| n.metadata.name.as_deref() == Some(name))
+            .ok_or(MISSING)?;
+        if n.metadata.resource_version.as_deref() != Some(version) {
+            return Err(STALE);
+        }
+        n.spec.get_or_insert_default().unschedulable = Some(stop);
+        n.metadata.resource_version =
+            Some((version.parse::<u64>().map_err(|_| STALE)? + 1).to_string());
+        Ok(())
+    }
+
+    pub(super) fn snapshot(&self, ns: &str) -> Snapshot {
+        let stamp = Timestamp::now().to_string();
+        let node_usage = listing(self.nodes.iter().enumerate().map(|(i, n)| {
+            json!({
+                "metadata":{"name":n.metadata.name},"timestamp":stamp,"window":"30s",
+                "usage":{"cpu":format!("{}m",820+510*i),"memory":format!("{}Mi",1740+1060*i)}
+            })
+        }));
+        let pod_usage=self.pods(ns).map(|pods|Listing{truncated:pods.truncated,
+            items:pods.items.into_iter().enumerate().map(|(i,p)|json!({
+                "metadata":{"name":p.metadata.name},"timestamp":stamp,"window":"30s",
+                "containers":p.spec.unwrap_or_default().containers.iter().map(|c|json!({
+                    "name":c.name,"usage":{"cpu":format!("{}m",18+7*i),"memory":format!("{}Mi",76+19*i)}
+                })).collect::<Vec<_>>()
+            })).collect()});
+        Snapshot {
+            node_usage,
+            pod_usage,
+            nodes: listing(self.nodes.iter().cloned()),
+        }
+    }
+
+    pub(super) fn version(&self, p: &Plan) -> Result<Option<String>> {
+        if p.kind() == "Deployment" {
+            Ok(self
+                .apps(&p.ns)?
+                .find(|w| w.name == p.name)
+                .map(|w| w.version.to_string()))
+        } else {
+            Ok(self
+                .services(&p.ns)?
+                .items
+                .into_iter()
+                .find(|s| s.metadata.name.as_ref() == Some(&p.name))
+                .and_then(|s| s.metadata.resource_version))
+        }
+    }
+
+    pub(super) fn submit(&mut self, p: &Plan) -> Result<()> {
+        if self.version(p)? != p.version {
+            return Err(STALE);
+        }
+        if p.version.is_none() && self.apps.len() + self.services.len() >= LIST_LIMIT as usize {
+            return Err(Error(StatusCode::CONFLICT, "演示资源已达上限。"));
+        }
+        if p.kind() == "Deployment" {
+            let d: Deployment = serde_json::from_value(p.doc.clone()).map_err(|_| STALE)?;
+            let replicas = d.spec.as_ref().and_then(|s| s.replicas);
+            if let Some(w) = self
+                .apps
+                .iter_mut()
+                .find(|w| w.ns == p.ns && w.name == p.name)
+            {
+                w.replicas = replicas.unwrap_or(w.replicas);
+                w.imported = Some(d);
+                w.rollout += 1;
+                w.version += 1;
+            } else {
+                self.apps.push(Workload {
+                    ns: p.ns.clone(),
+                    name: p.name.clone(),
+                    image: String::new(),
+                    port: 0,
+                    replicas: replicas.unwrap_or(1),
+                    id: self.apps.len(),
+                    version: 1,
+                    rollout: 1,
+                    imported: Some(d),
+                });
+            }
+        } else {
+            let mut s: Service = serde_json::from_value(p.doc.clone()).map_err(|_| STALE)?;
+            let next = p
+                .version
+                .as_deref()
+                .unwrap_or("0")
+                .parse::<u64>()
+                .map_err(|_| STALE)?
+                + 1;
+            s.metadata.resource_version = Some(next.to_string());
+            self.services.retain(|v| {
+                v.metadata.name != s.metadata.name || v.metadata.namespace != s.metadata.namespace
+            });
+            self.services.push(s);
+        }
+        Ok(())
+    }
+
     fn apps<'a>(&'a self, ns: &'a str) -> Result<impl Iterator<Item = &'a Workload>> {
         if !NAMESPACES.contains(&ns) {
             return Err(MISSING);
         }
-        Ok(self.0.iter().filter(move |w| w.ns == ns))
+        Ok(self.apps.iter().filter(move |w| w.ns == ns))
     }
 
     pub(super) fn namespaces(&self) -> Result<Listing<String>> {
@@ -234,8 +386,20 @@ impl Demo {
     pub(super) fn services(&self, ns: &str) -> Result<Listing<Service>> {
         listing(
             self.apps(ns)?
-                .filter(|w| w.port != 0)
-                .map(Workload::service),
+                .filter(|w| {
+                    w.port != 0
+                        && !self.services.iter().any(|s| {
+                            s.metadata.namespace.as_deref() == Some(ns)
+                                && s.metadata.name.as_ref() == Some(&w.name)
+                        })
+                })
+                .map(Workload::service)
+                .chain(
+                    self.services
+                        .iter()
+                        .filter(|s| s.metadata.namespace.as_deref() == Some(ns))
+                        .cloned(),
+                ),
         )
     }
 
@@ -297,7 +461,7 @@ impl Demo {
         change: Change,
     ) -> Result<()> {
         let w = self
-            .0
+            .apps
             .iter_mut()
             .find(|w| w.ns == ns && w.name == name)
             .ok_or(MISSING)?;

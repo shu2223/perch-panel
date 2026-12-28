@@ -146,8 +146,8 @@ fn groups(host: &Host) -> [Group<'_>; 4] {
                 (
                     "/k8s",
                     "K8s 工作室",
-                    "Kubernetes 工作负载与日志",
-                    "容器管理 集群 命名空间 namespace deployment pod service 扩缩容 重启 副本",
+                    "Kubernetes 节点、用量与部署",
+                    "容器管理 多集群 切换 节点 调度 资源监控 CPU 内存 用量 日志 工作负载 YAML 部署 metrics node 命名空间 namespace deployment pod service 扩缩容 重启 副本",
                 ),
                 (
                     "/docker?tab=compose",

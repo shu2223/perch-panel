@@ -1,6 +1,8 @@
-//! Optional, single-context Kubernetes workspace. No cluster discovery on host requests.
+//! Optional, multi-context Kubernetes workspace. No cluster discovery on host requests.
 mod client;
 mod demo;
+mod manifest;
+mod resources;
 mod view;
 
 use crate::{App, auth, ui};
@@ -29,7 +31,7 @@ const MAX_REPLICAS: i32 = 100;
 const PREVIEW_TTL: Duration = Duration::from_secs(300);
 const STALE: Error = Error(
     StatusCode::CONFLICT,
-    "工作负载已更新或确认已过期。请刷新列表后重新预览。",
+    "资源已更新或确认已过期。请刷新列表后重新预览。",
 );
 
 #[derive(Clone, Copy, Debug)]
@@ -56,14 +58,21 @@ enum Change {
 
 // Only an opaque, one-use ticket crosses the browser on the second POST.
 // The namespace, workload, resource version and operation stay together.
+enum Operation {
+    Workload(Change),
+    Scheduling(bool),
+    Manifest(Box<manifest::Plan>),
+}
+
 struct Preview {
+    cluster: String,
     ticket: String,
     owner: String,
     created: Instant,
     ns: String,
     name: String,
     version: String,
-    change: Change,
+    operation: Operation,
 }
 
 #[derive(PartialEq)]
@@ -73,11 +82,26 @@ enum Step {
 }
 
 enum Backend {
-    Demo(Mutex<demo::Demo>),
+    Demo(&'static str, Mutex<demo::Demo>),
     Live(client::Cluster),
 }
+struct Catalog(Vec<Backend>);
+
+impl Catalog {
+    fn select(&self, name: Option<&str>) -> Result<&Backend> {
+        match name {
+            Some(name) => self.0.iter().find(|c| c.context() == name),
+            None => self.0.first(),
+        }
+        .ok_or(Error(
+            StatusCode::BAD_REQUEST,
+            "此集群上下文未启用。请重新选择集群。",
+        ))
+    }
+}
+
 pub struct Studio {
-    backend: OnceCell<Result<Option<Backend>>>,
+    backend: OnceCell<Result<Option<Catalog>>>,
     pending: Mutex<VecDeque<(Step, Preview)>>,
 }
 
@@ -94,8 +118,8 @@ impl Studio {
     /// checks page must never contact a cluster or load credential files.
     pub(crate) fn setup(&self) -> Setup {
         match self.backend.get() {
-            Some(Ok(Some(Backend::Demo(_)))) => Setup::Demo,
-            Some(Ok(Some(Backend::Live(_)))) => Setup::Loaded,
+            Some(Ok(Some(c))) if matches!(c.0.first(), Some(Backend::Demo(..))) => Setup::Demo,
+            Some(Ok(Some(_))) => Setup::Loaded,
             Some(Err(_)) => Setup::Invalid,
             Some(Ok(None)) => Setup::Disabled,
             None => match client::Source::from_env() {
@@ -109,7 +133,10 @@ impl Studio {
     pub fn new(demo: bool) -> Self {
         Self {
             backend: if demo {
-                OnceCell::new_with(Some(Ok(Some(Backend::Demo(Mutex::default())))))
+                OnceCell::new_with(Some(Ok(Some(Catalog(vec![
+                    Backend::Demo("perch-demo", Mutex::default()),
+                    Backend::Demo("perch-lab", Mutex::new(demo::Demo::lab())),
+                ])))))
             } else {
                 OnceCell::new()
             },
@@ -117,12 +144,12 @@ impl Studio {
         }
     }
 
-    async fn backend(&self) -> Result<Option<&Backend>> {
+    async fn catalog(&self) -> Result<Option<&Catalog>> {
         self.backend
             .get_or_init(|| async {
                 Ok(timed(client::Cluster::configured())
                     .await?
-                    .map(Backend::Live))
+                    .map(|v| Catalog(v.into_iter().map(Backend::Live).collect())))
             })
             .await
             .as_ref()
@@ -130,8 +157,16 @@ impl Studio {
             .map_err(|err| *err)
     }
 
+    async fn backend(&self, name: Option<&str>) -> Result<&Backend> {
+        self.catalog()
+            .await?
+            .ok_or(Error(StatusCode::SERVICE_UNAVAILABLE, "尚未连接集群。"))?
+            .select(name)
+    }
+
     fn remember(&self, step: Step, preview: Preview) {
         let mut queue = self.pending.lock().unwrap();
+        queue.retain(|(_, p)| p.created.elapsed() < PREVIEW_TTL);
         if queue.len() >= 32 {
             queue.pop_front();
         }
@@ -175,7 +210,7 @@ impl Backend {
     fn context(&self) -> &str {
         match self {
             Self::Live(c) => &c.context,
-            Self::Demo(_) => "perch-demo",
+            Self::Demo(name, _) => name,
         }
     }
 
@@ -197,7 +232,7 @@ impl Backend {
                     services,
                 }
             }
-            Self::Demo(sim) => {
+            Self::Demo(_, sim) => {
                 let d = sim.lock().unwrap();
                 Overview {
                     namespaces: d.namespaces(),
@@ -212,24 +247,33 @@ impl Backend {
     async fn deployment(&self, ns: &str, name: &str) -> Result<Deployment> {
         match self {
             Self::Live(c) => timed(c.deployment(ns, name)).await,
-            Self::Demo(sim) => sim.lock().unwrap().deployment(ns, name),
+            Self::Demo(_, sim) => sim.lock().unwrap().deployment(ns, name),
         }
     }
 
     async fn change(&self, p: &Preview) -> Result<()> {
-        match self {
-            Self::Live(c) => timed(c.change(&p.ns, &p.name, &p.version, p.change)).await,
-            Self::Demo(sim) => sim
-                .lock()
-                .unwrap()
-                .change(&p.ns, &p.name, &p.version, p.change),
+        match (&p.operation, self) {
+            (Operation::Workload(op), Self::Live(c)) => {
+                timed(c.change(&p.ns, &p.name, &p.version, *op)).await
+            }
+            (Operation::Workload(op), Self::Demo(_, sim)) => {
+                sim.lock().unwrap().change(&p.ns, &p.name, &p.version, *op)
+            }
+            (Operation::Scheduling(stop), Self::Live(c)) => {
+                timed(c.schedule(&p.name, &p.version, *stop)).await
+            }
+            (Operation::Scheduling(stop), Self::Demo(_, sim)) => {
+                sim.lock().unwrap().schedule(&p.name, &p.version, *stop)
+            }
+            (Operation::Manifest(plan), Self::Live(c)) => timed(c.submit(plan, false)).await,
+            (Operation::Manifest(plan), Self::Demo(_, sim)) => sim.lock().unwrap().submit(plan),
         }
     }
 
     async fn logs(&self, ns: &str, pod: &str, container: &str, previous: bool) -> Result<String> {
         match self {
             Self::Live(c) => timed(c.logs(ns, pod, container, previous)).await,
-            Self::Demo(sim) => sim.lock().unwrap().logs(ns, pod, container, previous),
+            Self::Demo(_, sim) => sim.lock().unwrap().logs(ns, pod, container, previous),
         }
     }
 }
@@ -237,6 +281,17 @@ impl Backend {
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/k8s", get(index))
+        .route("/k8s/{ns}/resources", get(resources::page))
+        .route(
+            "/k8s/{ns}/nodes/{name}/preview",
+            get(back_to_namespace).post(resources::preview),
+        )
+        .route(
+            "/k8s/{ns}/yaml",
+            get(manifest::editor).post(manifest::preview).layer(
+                axum::extract::DefaultBodyLimit::max(crate::document::MAX * 3 + 4096),
+            ),
+        )
         .route("/k8s/{ns}/pods/{pod}/logs/{container}", get(logs))
         .route(
             "/k8s/{ns}/deployments/{name}/preview",
@@ -249,9 +304,12 @@ pub fn routes() -> Router<App> {
 }
 
 // A theme change navigates back with GET even when the previous page was a POST.
-async fn back_to_namespace(Path((ns, _)): Path<(String, String)>) -> Redirect {
+async fn back_to_namespace(
+    Path((ns, _)): Path<(String, String)>,
+    Query(q): Query<Choice>,
+) -> Redirect {
     if valid_name(&ns, false) {
-        Redirect::to(&view::url(&ns))
+        Redirect::to(&view::link(view::url(&ns), q.cluster.as_deref()))
     } else {
         Redirect::to("/k8s")
     }
@@ -275,9 +333,13 @@ fn render(app: &App, content: Markup) -> Response {
 }
 
 fn failure(app: &App, err: Error, ns: Option<&str>) -> Response {
+    failed_in(app, err, ns, None)
+}
+fn failed_in(app: &App, err: Error, ns: Option<&str>, cluster: Option<&str>) -> Response {
     let url = ns
         .filter(|v| valid_name(v, false))
         .map_or_else(|| "/k8s".to_owned(), view::url);
+    let url = view::link(url, cluster);
     let content = html! {
         section.panel.narrow {
             h1 { "Kubernetes 请求未完成" }
@@ -290,6 +352,7 @@ fn failure(app: &App, err: Error, ns: Option<&str>) -> Response {
 
 #[derive(Default, Deserialize)]
 struct Filter {
+    cluster: Option<String>,
     ns: Option<String>,
     receipt: Option<String>,
     #[serde(default)]
@@ -310,7 +373,7 @@ async fn index(
             filter.ns.as_deref(),
         );
     }
-    let cluster = match app.studio.backend().await {
+    let catalog = match app.studio.catalog().await {
         Ok(Some(c)) => c,
         Ok(None) => return render(&app, view::setup()),
         Err(err) => {
@@ -327,8 +390,12 @@ async fn index(
                 .into_response();
         }
     };
+    let cluster = match catalog.select(filter.cluster.as_deref()) {
+        Ok(c) => c,
+        Err(e) => return failure(&app, e, None),
+    };
     let ns = filter.ns.as_deref().unwrap_or_else(|| match cluster {
-        Backend::Demo(_) => "default",
+        Backend::Demo(..) => "default",
         Backend::Live(c) => &c.namespace,
     });
     if !valid_name(ns, false) {
@@ -347,19 +414,26 @@ async fn index(
                 .consume(Step::Receipt, id, &owner(&app, &headers).ok()?)
                 .ok()
         })
-        .filter(|p| p.ns == ns);
+        .filter(|p| p.ns == ns && p.cluster == cluster.context());
     let content = view::overview(
         cluster.context(),
         ns,
         data,
         &filter,
         receipt.as_ref().map(|p| p.name.as_str()),
+        &catalog.0.iter().map(Backend::context).collect::<Vec<_>>(),
     );
     render(&app, content)
 }
 
 #[derive(Deserialize)]
+struct Choice {
+    cluster: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct LogQuery {
+    cluster: Option<String>,
     #[serde(default)]
     previous: bool,
 }
@@ -377,11 +451,7 @@ async fn logs(
         );
     }
     let result = async {
-        let c = app
-            .studio
-            .backend()
-            .await?
-            .ok_or(Error(StatusCode::SERVICE_UNAVAILABLE, "尚未连接集群。"))?;
+        let c = app.studio.backend(query.cluster.as_deref()).await?;
         let text = c.logs(&ns, &pod, &container, query.previous).await?;
         Ok(view::logs(
             c.context(),
@@ -395,7 +465,7 @@ async fn logs(
     .await;
     match result {
         Ok(content) => render(&app, content),
-        Err(err) => failure(&app, err, Some(&ns)),
+        Err(err) => failed_in(&app, err, Some(&ns), query.cluster.as_deref()),
     }
 }
 
@@ -446,6 +516,7 @@ async fn preview(
     State(app): State<App>,
     Path((ns, name)): Path<(String, String)>,
     headers: HeaderMap,
+    Query(q): Query<Choice>,
     Form(edit): Form<Edit>,
 ) -> Response {
     if !valid_name(&ns, false) || !valid_name(&name, true) {
@@ -456,7 +527,7 @@ async fn preview(
         );
     }
     let result = async {
-        let c = app.studio.backend().await?.ok_or(STALE)?;
+        let c = app.studio.backend(q.cluster.as_deref()).await?;
         let workload = c.deployment(&ns, &name).await?;
         let change = edit.change(&workload)?;
         let p = Preview {
@@ -466,16 +537,17 @@ async fn preview(
             ns: ns.clone(),
             name,
             version: edit.version,
-            change,
+            operation: Operation::Workload(change),
+            cluster: c.context().into(),
         };
-        let content = view::preview(c.context(), &p, &workload);
+        let content = view::preview(c.context(), &p, &workload, change);
         app.studio.remember(Step::Confirm, p);
         Ok(content)
     }
     .await;
     match result {
         Ok(content) => render(&app, content),
-        Err(err) => failure(&app, err, Some(&ns)),
+        Err(err) => failed_in(&app, err, Some(&ns), q.cluster.as_deref()),
     }
 }
 
@@ -503,26 +575,46 @@ async fn confirm(
         Ok(p) => p,
         Err(err) => return failure(&app, err, None),
     };
-    let result = async { app.studio.backend().await?.ok_or(STALE)?.change(&p).await }.await;
-    let action = match p.change {
-        Change::Scale(n) => format!("调整至 {n} 个副本"),
-        Change::Restart => "重启".to_string(),
+    let result = async { app.studio.backend(Some(&p.cluster)).await?.change(&p).await }.await;
+    let (kind, target, action) = match &p.operation {
+        Operation::Workload(op) => (
+            "Deployment",
+            format!("{}/{}", p.ns, p.name),
+            match op {
+                Change::Scale(n) => format!("调整至 {n} 个副本"),
+                Change::Restart => "重启".to_string(),
+            },
+        ),
+        Operation::Scheduling(stop) => ("Node", p.name.clone(), resources::action(*stop).into()),
+        Operation::Manifest(plan) => (
+            plan.kind(),
+            format!("{}/{}", p.ns, p.name),
+            format!("YAML {}", plan.verb()),
+        ),
     };
-    // The API acknowledgement is not a claim that the rollout is healthy.
     app.node.ops.record(
         format!(
-            "K8s · Deployment {}/{} · 提交变更（{}）",
-            p.ns, p.name, action
+            "K8s · {} · {kind} {target} · 提交变更（{action}）",
+            p.cluster
         ),
         result.is_ok(),
     );
     if let Err(err) = result {
-        return failure(&app, err, Some(&p.ns));
+        return failed_in(&app, err, Some(&p.ns), Some(&p.cluster));
     }
     // A URL alone cannot manufacture a successful write, or be used to repeat one.
     p.ticket = auth::random_key();
     p.created = Instant::now();
-    let dest = format!("{}&receipt={}", view::url(&p.ns), p.ticket);
+    let dest = if matches!(p.operation, Operation::Scheduling(_)) {
+        format!("/k8s/{}/resources?receipt={}", p.ns, p.ticket)
+    } else {
+        format!("{}&receipt={}", view::url(&p.ns), p.ticket)
+    };
+    let dest = view::link(dest, Some(&p.cluster));
+    if let Operation::Manifest(plan) = &mut p.operation {
+        // Receipts only need the scope and name, never the reviewed document.
+        plan.doc = serde_json::Value::Null;
+    }
     app.studio.remember(Step::Receipt, p);
     Redirect::to(&dest).into_response()
 }
@@ -542,7 +634,8 @@ mod tests {
                 ns: "default".into(),
                 name: "web".into(),
                 version: "1".into(),
-                change: Change::Restart,
+                operation: Operation::Workload(Change::Restart),
+                cluster: "perch-demo".into(),
                 created: Instant::now() - PREVIEW_TTL,
             },
         );

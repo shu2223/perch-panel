@@ -9,13 +9,36 @@ pub(super) fn url(ns: &str) -> String {
     format!("/k8s?ns={ns}")
 }
 
+pub(super) fn link(mut path: String, cluster: Option<&str>) -> String {
+    if let Some(name) = cluster {
+        path.push(if path.contains('?') { '&' } else { '?' });
+        path.push_str(
+            &form_urlencoded::Serializer::new(String::new())
+                .append_pair("cluster", name)
+                .finish(),
+        );
+    }
+    path
+}
+
+pub(super) fn buttons(p: &Preview, title: &str, back: String) -> Markup {
+    html! {
+        p.muted { "本次确认 5 分钟内有效。资源发生变化后须重新预览。" }
+        form.buttons method="post" action="/k8s/confirm" {
+            input type="hidden" name="ticket" value=(&p.ticket);
+            button.primary type="submit" name="confirm" value="yes" { (title) }
+            a.control href=(link(back,Some(&p.cluster))) { "取消" }
+        }
+    }
+}
+
 pub(super) fn setup() -> Markup {
     html! {
         section.panel.narrow.kstudio {
             h1 { "K8s 工作室" }
             p { "连接已有的 Kubernetes 集群后，就能按命名空间查看工作负载、Pod 日志和服务，调整副本数或重启工作负载。" }
             h2 { "在服务器上选择一种连接方式" }
-            p { "将 " code { "PERCH_KUBECONFIG" } " 设为可信配置文件的路径，面板使用其中的当前上下文。请使用 HTTPS 和有效证书。" }
+            p { "将 " code { "PERCH_KUBECONFIG" } " 设为可信配置文件的路径，默认使用当前上下文。通过 PERCH_K8S_CONTEXTS 可额外启用其他上下文（英文逗号分隔）。请使用 HTTPS 和有效证书。" }
             p { "如果面板在 Pod 内运行，可改设 " code { "PERCH_K8S_IN_CLUSTER=1" } "，使用 Pod 的服务账号。" }
             p.muted { "设置后重启 Perch。建议先授予指定命名空间的只读权限。面板无需安装 Docker 或 kubectl。" }
             a.control href="/" { (icon("back")) "返回主机概览" }
@@ -23,9 +46,15 @@ pub(super) fn setup() -> Markup {
     }
 }
 
-fn switcher(ns: &str, namespaces: &Result<Listing<String>>, refresh: &str) -> Markup {
+fn switcher(
+    context: &str,
+    ns: &str,
+    namespaces: &Result<Listing<String>>,
+    refresh: &str,
+) -> Markup {
     html! {
         form.k-switch action="/k8s" {
+            input type="hidden" name="cluster" value=(context);
             label for="ns" { "命名空间" }
             @if let Ok(list) = namespaces && !list.truncated && !list.items.is_empty() {
                 select id="ns" name="ns" {
@@ -106,6 +135,7 @@ pub(super) fn overview(
     mut data: Overview,
     filter: &Filter,
     submitted: Option<&str>,
+    contexts: &[&str],
 ) -> Markup {
     let filtered = filter.attention || !filter.q.trim().is_empty();
     if filtered {
@@ -121,30 +151,43 @@ pub(super) fn overview(
                         span.muted { "上下文 · " (context) }
                     }
                 }
-                (switcher(ns, &data.namespaces, &filter.url(ns)))
+                @if contexts.len()>1 {
+                    form.k-switch action="/k8s" {
+                        label for="cluster" { "集群" }
+                        select id="cluster" name="cluster" { @for c in contexts { option selected[*c==context] value=(c) { (c) } } }
+                        button.control { "切换集群" }
+                    }
+                }
+                (switcher(context,ns, &data.namespaces, &link(filter.url(ns),Some(context))))
             }
             @if let Err(e) = data.namespaces {
                 p.muted { "无法列出命名空间，可直接输入名称。" (e.1) }
             }
             @if let Some(name) = submitted {
                 div.hint role="status" {
-                    (icon("refresh")) "已提交 " (ns) "/" (name) " 的变更。请刷新查看副本和 Pod 的最新状态。"
+                    (icon("refresh")) "已提交 " (ns) "/" (name) " 的变更。请刷新核对资源和就绪状态。"
                 }
+            }
+            nav.k-tabs aria-label="集群管理" {
+                a.active href=(link(url(ns),Some(context))) { (icon("k8s")) "工作负载" }
+                a href=(link(format!("/k8s/{ns}/resources"), Some(context))) { (icon("server")) "节点与用量" }
+                a href=(link(format!("/k8s/{ns}/yaml"), Some(context))) { (icon("file")) "YAML 部署" }
             }
             div.k-toolbar {
                 form action="/k8s" role="search" {
+                    input type="hidden" name="cluster" value=(context);
                     input type="hidden" name="ns" value=(ns);
                     input type="search" name="q" placeholder="名称、镜像、节点或状态" aria-label="筛选集群资源" maxlength="64" value=(filter.q.trim());
                     label.tick { input type="checkbox" name="attention" value="true" checked[filter.attention]; "只看需关注的工作负载和 Pod" }
                     button.control { (icon("search")) "筛选" }
-                    @if filtered { a.control href=(url(ns)) { "清除" } }
+                    @if filtered { a.control href=(link(url(ns),Some(context))) { "清除" } }
                 }
                 a.more href="/system/logs?source=panel&q=K8s" { (icon("history")) "操作记录" }
             }
             (section("deployments", "工作负载", "Deployment", &data.deployments, filtered,
-                &["名称", "就绪 / 目标", "容器镜像", "调整副本数", "重启"], |d| deployment(ns,d)))
+                &["名称", "就绪 / 目标", "容器镜像", "调整副本数", "重启"], |d| deployment(context,ns,d)))
             (section("pods", "实例", "Pod", &data.pods, filtered,
-                &["名称", "状态", "就绪容器", "重启次数", "节点", "容器日志"], |p| pod(ns,p)))
+                &["名称", "状态", "就绪容器", "重启次数", "节点", "容器日志"], |p| pod(context,ns,p)))
             @if !filter.attention {
                 (section("services", "服务", "Service", &data.services, filtered,
                     &["名称", "类型", "集群 IP / 域名", "服务端口", "外部地址"], service))
@@ -225,7 +268,7 @@ fn deployment_state(d: &Deployment) -> (&str, bool) {
     ("已就绪", false)
 }
 
-fn deployment(ns: &str, d: &Deployment) -> Markup {
+fn deployment(context: &str, ns: &str, d: &Deployment) -> Markup {
     let name = d.metadata.name.as_deref().unwrap_or("—");
     let version = d.metadata.resource_version.as_deref().unwrap_or_default();
     let spec = d.spec.as_ref();
@@ -237,7 +280,10 @@ fn deployment(ns: &str, d: &Deployment) -> Markup {
         .unwrap_or_default();
     let paused = spec.is_some_and(|s| s.paused == Some(true));
     let disabled = version.is_empty() || spec.is_none() || d.metadata.deletion_timestamp.is_some();
-    let path = format!("/k8s/{ns}/deployments/{name}/preview");
+    let path = link(
+        format!("/k8s/{ns}/deployments/{name}/preview"),
+        Some(context),
+    );
     let (state, attention) = deployment_state(d);
     html! {
         div { b { (name) } @if disabled { small { "不可操作" } } }
@@ -324,7 +370,7 @@ fn pod_state(p: &Pod) -> (&str, bool) {
     }
 }
 
-fn pod(ns: &str, p: &Pod) -> Markup {
+fn pod(context: &str, ns: &str, p: &Pod) -> Markup {
     let name = p.metadata.name.as_deref().unwrap_or("—");
     let spec = p.spec.as_ref();
     let (state, good) = pod_state(p);
@@ -354,12 +400,12 @@ fn pod(ns: &str, p: &Pod) -> Markup {
                 @if let Some(spec) = spec {
                     @for c in spec.containers.iter().chain(spec.init_containers.iter().flatten()) {
                         @let path = format!("/k8s/{ns}/pods/{name}/logs/{}",c.name);
-                        a href=(&path) title=(format!("查看 {name} · {} 日志",c.name)) {
+                        a href=(link(path.clone(),Some(context))) title=(format!("查看 {name} · {} 日志",c.name)) {
                             (icon("list")) (&c.name)
                         }
                         @if status.is_some_and(|s| s.container_statuses.iter().chain(&s.init_container_statuses).flatten()
                                 .any(|item| item.name == c.name && item.restart_count > 0)) {
-                            a href=(format!("{path}?previous=true")) title=(format!("查看 {} 上一次运行的日志",c.name)) { (icon("history")) "上一次" }
+                            a href=(link(format!("{path}?previous=true"),Some(context))) title=(format!("查看 {} 上一次运行的日志",c.name)) { (icon("history")) "上一次" }
                         }
                     }
                 }
@@ -409,13 +455,13 @@ pub(super) fn logs(
 ) -> Markup {
     let path = format!("/k8s/{ns}/pods/{pod}/logs/{container}");
     html! {
-        a.back href=(format!("{}#pods",url(ns))) { (icon("back")) "返回 Pod 列表" }
+        a.back href=(format!("{}#pods",link(url(ns),Some(context)))) { (icon("back")) "返回 Pod 列表" }
         section.panel.kstudio {
             div.row.title {
                 h1 { @if previous { "上一次运行日志 · " } @else { "容器日志 · " } (container) }
                 div.buttons {
-                    @if previous { a.control href=(&path) { "当前日志" } }
-                    a.control href=(format!("{path}?previous={previous}")) { (icon("refresh")) "刷新" }
+                    @if previous { a.control href=(link(path.clone(),Some(context))) { "当前日志" } }
+                    a.control href=(link(format!("{path}?previous={previous}"),Some(context))) { (icon("refresh")) "刷新" }
                 }
             }
             p.muted { (context) " / " (ns) " / " (pod) }
@@ -425,7 +471,7 @@ pub(super) fn logs(
     }
 }
 
-pub(super) fn preview(context: &str, p: &Preview, d: &Deployment) -> Markup {
+pub(super) fn preview(context: &str, p: &Preview, d: &Deployment, change: Change) -> Markup {
     let spec = d.spec.as_ref().expect("validated deployment");
     let strategy = spec
         .strategy
@@ -433,7 +479,7 @@ pub(super) fn preview(context: &str, p: &Preview, d: &Deployment) -> Markup {
         .and_then(|s| s.type_.as_deref())
         .unwrap_or("RollingUpdate");
     let current = spec.replicas.unwrap_or(1);
-    let title = match p.change {
+    let title = match change {
         Change::Restart => "确认重启",
         Change::Scale(_) => "确认扩缩容",
     };
@@ -444,7 +490,7 @@ pub(super) fn preview(context: &str, p: &Preview, d: &Deployment) -> Markup {
                 (pair("集群上下文",context))
                 (pair("命名空间",&p.ns))
                 (pair("Deployment",&p.name))
-                @match p.change {
+                @match change {
                     Change::Scale(n) => (pair("目标副本数",format!("{current} → {n}"))),
                     Change::Restart => {
                         (pair("副本数", current))
@@ -452,19 +498,14 @@ pub(super) fn preview(context: &str, p: &Preview, d: &Deployment) -> Markup {
                     },
                 }
             }
-            @match p.change {
+            @match change {
                 Change::Scale(0) => div.warn { (icon("alert")) "缩容到零将停止所有副本，依赖这些 Pod 的服务可能中断。" },
                 Change::Scale(n) if n < current => p { "缩容会终止部分 Pod。请检查正在执行的任务。" },
                 Change::Scale(_) => p { "新增副本会占用集群资源，自动扩缩容策略可能再次调整数量。" },
                 Change::Restart if strategy == "Recreate" => div.warn { (icon("alert")) "当前策略会先停止旧 Pod，再创建新 Pod。服务可能中断。" },
                 Change::Restart => p { "将更新 Pod 模板的重启时间，按当前策略滚动替换 Pod。请确认可用副本足够。" },
             }
-            p.muted { "本次确认 5 分钟内有效。资源发生变化后须重新预览。" }
-            form.buttons method="post" action="/k8s/confirm" {
-                input type="hidden" name="ticket" value=(&p.ticket);
-                button.primary type="submit" name="confirm" value="yes" { (title) }
-                a.control href=(url(&p.ns)) { "取消" }
-            }
+            (buttons(p,title,url(&p.ns)))
         }
     }
 }
@@ -512,7 +553,7 @@ mod tests {
             q: "missing&<unsafe>".into(),
             ..Default::default()
         };
-        let page = overview("demo", "default", data, &filter, None).into_string();
+        let page = overview("demo", "default", data, &filter, None, &["demo"]).into_string();
         assert!(page.contains("仅加载前 200 项") && page.contains("已加载的 Pod 中没有匹配项"));
         assert!(page.contains("missing%26%3Cunsafe%3E") && !page.contains("<unsafe>"));
     }
@@ -527,7 +568,15 @@ mod tests {
             pods: d.pods("default"),
             services: Err(denied),
         };
-        let page = overview("<untrusted>", "default", data, &Filter::default(), None).into_string();
+        let page = overview(
+            "<untrusted>",
+            "default",
+            data,
+            &Filter::default(),
+            None,
+            &[],
+        )
+        .into_string();
         assert!(page.contains("&lt;untrusted&gt;") && page.contains("input id=\"ns\""));
         assert!(page.contains("权限不足") && page.contains("CrashLoopBackOff"));
         assert!(!page.contains("当前命名空间没有 Service"));

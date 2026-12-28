@@ -5,6 +5,7 @@ mod demo;
 #[cfg(all(windows, feature = "desktop-demo"))]
 mod desktop_demo;
 mod docker;
+mod document;
 mod engine;
 mod files;
 mod history;

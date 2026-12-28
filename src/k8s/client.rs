@@ -29,7 +29,7 @@ const UNREACHABLE: Error = Error(
 );
 
 // The API server's Status, proxy responses and transport errors can contain credentials.
-fn explain(error: kube::Error) -> Error {
+pub(super) fn explain(error: kube::Error) -> Error {
     use StatusCode as S;
     match error {
         kube::Error::Api(status) => match status.code {
@@ -56,7 +56,7 @@ fn explain(error: kube::Error) -> Error {
 pub(super) struct Cluster {
     pub context: String,
     pub namespace: String,
-    client: Client,
+    pub(super) client: Client,
 }
 
 pub(super) enum Source {
@@ -98,7 +98,7 @@ impl Source {
 }
 
 impl Cluster {
-    pub(super) async fn configured() -> Result<Option<Self>> {
+    pub(super) async fn configured() -> Result<Option<Vec<Self>>> {
         let Some(source) = Source::from_env()? else {
             return Ok(None);
         };
@@ -109,23 +109,48 @@ impl Cluster {
             .map(Some)
     }
 
-    fn load(source: Source) -> Result<Self> {
-        let (context, config) = match source {
-            Source::InCluster => (
-                "集群内".to_owned(),
+    fn load(source: Source) -> Result<Vec<Self>> {
+        let extra = env::var_os("PERCH_K8S_CONTEXTS")
+            .unwrap_or_default()
+            .into_string()
+            .map_err(|_| CONFIG_ERROR)?;
+        match source {
+            Source::InCluster if extra.is_empty() => Ok(vec![Self::connect(
+                "集群内".into(),
                 Config::incluster().map_err(|_| CONFIG_ERROR)?,
+            )?]),
+            Source::InCluster => Err(CONFIG_ERROR),
+            Source::File(path) => Self::contexts(
+                Kubeconfig::read_from(path).map_err(|_| CONFIG_ERROR)?,
+                &extra,
             ),
-            Source::File(path) => {
-                let file = Kubeconfig::read_from(path).map_err(|_| CONFIG_ERROR)?;
-                let context = file
-                    .current_context
-                    .clone()
-                    .filter(|s| !s.is_empty())
-                    .ok_or(CONFIG_ERROR)?;
-                (context, Config::try_from(file).map_err(|_| CONFIG_ERROR)?)
+        }
+    }
+
+    // Expose only the current context and names the administrator explicitly enabled.
+    fn contexts(file: Kubeconfig, extra: &str) -> Result<Vec<Self>> {
+        let current = file.current_context.as_deref().ok_or(CONFIG_ERROR)?;
+        let mut clusters = Vec::<Self>::new();
+        for name in std::iter::once(current)
+            .chain(extra.split(',').map(str::trim).filter(|n| !n.is_empty()))
+        {
+            if clusters.iter().any(|c| c.context == name) {
+                continue;
             }
-        };
-        Self::connect(context, config)
+            if name.is_empty()
+                || name.len() > 256
+                || name.chars().any(char::is_control)
+                || clusters.len() >= 16
+                || file.contexts.iter().filter(|c| c.name == name).count() != 1
+            {
+                return Err(CONFIG_ERROR);
+            }
+            let mut selected = file.clone();
+            selected.current_context = Some(name.into());
+            let config = Config::try_from(selected).map_err(|_| CONFIG_ERROR)?;
+            clusters.push(Self::connect(name.into(), config)?);
+        }
+        Ok(clusters)
     }
 
     fn connect(context: String, mut config: Config) -> Result<Self> {
@@ -263,7 +288,7 @@ impl Cluster {
     }
 }
 
-async fn list<T: Clone + DeserializeOwned + Debug>(api: Api<T>) -> Result<Listing<T>> {
+pub(super) async fn list<T: Clone + DeserializeOwned + Debug>(api: Api<T>) -> Result<Listing<T>> {
     let mut list = api
         .list(&ListParams::default().limit(LIST_LIMIT))
         .await
