@@ -71,8 +71,8 @@ fn doc(title: &str, refresh: Option<u8>, body: Markup) -> Html<String> {
                     meta name="viewport" content="width=device-width,initial-scale=1";
                     @if let Some(seconds)=refresh {meta http-equiv="refresh" content=(seconds);}
                     title {(title)" · Perch"}
-                    link rel="icon" href="/mark.svg";
-                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION"),"-k8s"));
+                    link rel="icon" href="data:,";
+                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION"),"-p0"));
                 }
                 body {(body)}
             }
@@ -96,39 +96,43 @@ pub(crate) fn layout(
     } else {
         "切换浅色"
     };
+    let tree = crate::navigation::tree();
+    let query = crate::navigation::term();
     doc(
         title,
         refresh,
         html! {
-            header.wrap.panel.top {
+            a.skip href="#workspace"{"跳至正文"}
+            header.mast{
                 (brand())
+                button.open-tree popovertarget="panel-tree"{"目录"}
                 @if section!="search" {
-                    form.find action="/search" method="get" role="search"{
-                        button title="搜索功能、指标、进程或容器" aria-label="搜索"{(icon("search"))}
-                        input name="q" type="search" placeholder="搜索…" aria-label="搜索功能、指标、进程或容器" maxlength="64";
+                    form.global-search action="/search" method="get" role="search"{
+                        input name="q" type="search" value=(query.as_deref().unwrap_or("")) placeholder="搜索功能、进程或「网站打不开」" aria-label="搜索功能、指标、进程或容器" maxlength="64";
+                        button{"搜索"}
                     }
                 }
-                nav aria-label="主菜单"{
-                    @if demo {span.demo title="仅使用模拟数据，不连接真实主机、Docker 或 Kubernetes"{"演示模式"}}
-                    a.tool.manage.selected[section=="search"] href="/search" title="管理与搜索" aria-label="管理与搜索"{(icon("home")) "管理"}
-                    a.tool.selected[section=="systems"] href="/systems" title="主机列表" aria-label="主机列表"{(icon("server"))}
-                    a.tool.selected[section=="server"] href="/system" title="系统管理" aria-label="系统管理"{(icon("monitor"))}
-                    a.tool.selected[section=="files"] href="/files" title="文件管理" aria-label="文件管理"{(icon("folder"))}
-                    a.tool.selected[section=="sites"] href="/sites" title="网站管理" aria-label="网站管理"{(icon("web"))}
-                    a.tool.selected[section=="box"] href="/docker" title="Docker 管理" aria-label="Docker 管理"{(icon("box"))}
-                    a.tool.kube-link.selected[section=="k8s"] href="/k8s" title="Kubernetes 管理" aria-label="K8s 工作室"{(icon("k8s")) span{"K8s"}}
-                    form method="post" action="/theme"{
-                        button.tool title=(theme) aria-label=(theme){(icon(if light(){"moon"}else{"sun"}))}
-                    }
-                    @if !demo{
-                        form method="post" action="/logout" {button.tool title="退出登录" aria-label="退出登录"{(icon("exit"))}}
-                    }
-                    @if section!="k8s" {
-                        a.control.create href="/docker/new" title="使用 Docker 部署应用" aria-label="部署应用"{(icon("plus")) span{"部署应用"}}
-                    }
+                div.mast-actions{
+                    @if demo {span.preview-label title="仅使用模拟数据，不连接真实主机、Docker 或 Kubernetes"{"演示模式"}}
+                    a.directory-link href="/search"{"常用入口"}
+                    form method="post" action="/theme"{button title=(theme){(theme)}}
+                    @if !demo {form method="post" action="/logout"{button{"退出登录"}}}
+                    @if section!="k8s" {a.primary href="/docker/new" title="使用 Docker 部署应用"{"部署应用"}}
                 }
             }
-            main.wrap{(content)}
+            div id="panel-tree" popover="auto" aria-label="管理目录"{
+                div.row{h2{"目录"}button popovertarget="panel-tree" popovertargetaction="hide" autofocus{"[ 关闭 ]"}}
+                (&tree)
+            }
+            div.workspace{
+                aside.rail{(tree)}
+                main id="workspace" tabindex="-1"{
+                    @if section!="search" && let Some(q)=query{
+                        a.return-link href=(format!("/search?q={}",crate::ops::encode(&q))){"← 返回搜索结果"}
+                    }
+                    (content)
+                }
+            }
         },
     )
 }
@@ -398,6 +402,60 @@ fn tools(opt: &Options) -> Markup {
         a.control.square.layout href=(opt.href(opt.minutes(),!opt.single(),opt.paused(),true)) title=(layout) aria-label=(layout){(icon(if opt.single(){"home"}else{"one"}))}
     }}
 }
+fn meter(name: &str, id: &str, value: Option<f32>, detail: String) -> Markup {
+    html! {
+        a.reading href=(format!("#{id}")){
+            span{(name)}
+            @if let Some(v)=value.filter(|v|v.is_finite()){
+                @let blocks=(v.clamp(0.,100.)*0.28).round() as usize;
+                span.gauge{span.blocks aria-hidden="true"{b{("█".repeat(blocks))}("░".repeat(28-blocks))}
+                    (format!("{v:02.0}%"))}
+            }@else{span.gauge{"数据不足"}}
+            span{(detail)}
+        }
+    }
+}
+
+fn overview(h: &Host) -> Markup {
+    let rate = |n| {
+        if h.net_available && h.ready {
+            format!("{}/s", size(n))
+        } else {
+            "暂无数据".into()
+        }
+    };
+    let capacity = |used, total| {
+        if total > 0 {
+            format!("{} / {}", size(used), size(total))
+        } else {
+            String::new()
+        }
+    };
+    html! {
+        div.overview{
+            section{
+                div.row{h2{"资源使用率"}button popovertarget="metrics-help"{"怎么看这些数据？"}}
+                (meter("CPU","cpu",(h.ready && h.cores>0).then_some(h.cpu),if h.cores>0 {format!("{} 核",h.cores)}else{String::new()}))
+                (meter("内存","memory",percent(h.mem_used,h.mem_total),capacity(h.mem_used,h.mem_total)))
+                (meter("系统盘","disk",percent(h.disk_used,h.disk_total),capacity(h.disk_used,h.disk_total)))
+            }
+            section{
+                div.row{h2{"网络流量"}a href="/system/network"{"查看端口 →"}}
+                a.reading href="#network"{span{"下载"}span{(rate(h.rx))}}
+                a.reading href="#network"{span{"上传"}span{(rate(h.tx))}}
+                a.reading href="/system/services?state=failed"{span{"系统服务"}span{"排查失败项 →"}}
+            }
+        }
+        div id="metrics-help" popover="auto" aria-label="资源使用说明"{
+            div.row{h2{"资源使用率怎么看？"}button popovertarget="metrics-help" popovertargetaction="hide" autofocus{"[ 关闭 ]"}}
+            p{"点击指标可查看对应曲线。短暂升高很常见，先看高占用持续多久，再看网站是否变慢。"}
+            p{"CPU 表示所有核心合计用了多少计算能力。内存紧张时，可以对照进程用量找原因。"}
+            p{"系统盘显示已用和总容量。空间快用完时，先查哪个目录增长最快，再决定怎么处理。"}
+            div.suggestions{a href="/system/processes"{"查看进程"}a href="/system/storage"{"分析磁盘"}}
+        }
+    }
+}
+
 pub fn dashboard(
     view: &Reading,
     data: &History,
@@ -434,7 +492,7 @@ pub fn dashboard(
         html! {
             section.panel.host{
                 div.host-info{
-                    h1{(&h.hostname) @if opt.paused(){span.frozen{"已暂停 · "(&now)}}}
+                    span.machine{(&h.hostname)} h1{"主机概览" @if opt.paused(){span.frozen{"已暂停 · "(&now)}}}
                     div.details{
                         (status(view,limits))
                         (container_status(data,current))
@@ -451,6 +509,7 @@ pub fn dashboard(
             }
             (health)
             (sampling_note(data,current,true))
+            (overview(h))
             (charts::grid(view,data,&opt))
             footer{
                 span{"最近采样 " (now)}

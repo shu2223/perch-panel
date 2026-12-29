@@ -2693,3 +2693,47 @@ async fn yaml_create_update_is_scoped_single_use_and_not_written_to_history() {
         StatusCode::BAD_REQUEST
     );
 }
+
+#[tokio::test]
+async fn panel_navigation_preserves_search_and_service_context() {
+    let app = panel(true);
+    let get = async |url: &str| body(send(&app, url, None, ORIGIN, "").await).await;
+    let home = get("/?pause=1&span=15").await;
+    assert!(home.contains("popovertarget=\"metrics-help\""));
+    assert!(home.contains("aria-current=\"page\"") && home.contains("资源使用率"));
+    assert!(!home.contains("/mark.svg") && !home.contains("<script"));
+    for (query, target) in [
+        ("我的网站打不开怎么办", "/system/services"),
+        ("内存不够", "/system/processes"),
+        ("怎么备份", "/backups"),
+        ("我要安装软件", "/docker/new"),
+    ] {
+        let encoded = crate::ops::encode(query);
+        let result =
+            body(send(&app, &format!("/search?q={encoded}"), None, ORIGIN, "").await).await;
+        assert!(
+            result.contains(&format!("{target}?via={encoded}")),
+            "{query}"
+        );
+    }
+    let services = get("/system/services?via=demo").await;
+    assert!(services.contains("/search?q=demo") && services.contains("返回搜索结果"));
+    assert!(services.contains("demo-web.service?via=demo"));
+    let detail = get("/system/services/system/demo-web.service?via=demo").await;
+    assert!(detail.contains("unit=demo-web.service&amp;via=demo"));
+    let logs = get("/system/logs?scope=system&unit=demo-web.service&via=demo").await;
+    assert!(logs.contains("/system/services/system/demo-web.service?via=demo#recent-logs"));
+    let invalid = send(
+        &app,
+        "/system/logs?via=demo&unexpected=no",
+        None,
+        ORIGIN,
+        "",
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let special = get("/system/logs?via=web%26%23%22").await;
+    assert!(special.contains("/search?q=web%26%23%22"));
+    let unknown = get("/search?q=unknownZZ999").await;
+    assert!(unknown.contains("没有匹配") && unknown.contains("常用搜索"));
+}

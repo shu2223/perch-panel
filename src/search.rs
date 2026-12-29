@@ -37,22 +37,22 @@ fn matches(terms: &[&str], fields: &[&str]) -> bool {
 
 fn link(url: &str, title: &str, detail: &str) -> Html {
     html! {
-        a.item href=(url) {
+        a.item href=(crate::navigation::from_search(url)) {
             div.appname { b { (title) } small { (detail) } }
             (icon("right"))
         }
     }
 }
 
-type Shortcut<'a> = (&'static str, &'a str, &'a str, &'static str);
+pub(crate) type Shortcut<'a> = (&'static str, &'a str, &'a str, &'static str);
 
-struct Group<'a> {
-    icon: &'static str,
-    title: &'static str,
-    entries: Vec<Shortcut<'a>>,
+pub(crate) struct Group<'a> {
+    pub(crate) icon: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) entries: Vec<Shortcut<'a>>,
 }
 
-fn groups(host: &Host) -> [Group<'_>; 4] {
+pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
     [
         Group {
             icon: "server",
@@ -60,8 +60,8 @@ fn groups(host: &Host) -> [Group<'_>; 4] {
             entries: vec![
                 (
                     "/",
-                    &host.hostname,
-                    &host.os,
+                    host.map_or("主机概览", |h| h.hostname.as_str()),
+                    host.map_or("", |h| h.os.as_str()),
                     "主机概览 服务器 监控 首页 VPS",
                 ),
                 (
@@ -205,7 +205,7 @@ fn groups(host: &Host) -> [Group<'_>; 4] {
 fn directory(app: &App) -> Html {
     let service = app.node.ops.health();
     let reading = app.node.reading.read().unwrap();
-    let groups = groups(&reading.host);
+    let groups = groups(Some(&reading.host));
     html! {
         div.row.title { h1 { "常用入口" } a.control href="/system/checks" { (icon("server")) "接管检查" } }
         (query_box(""))
@@ -240,7 +240,7 @@ fn local_results(host: &Host, terms: &[&str]) -> Vec<Html> {
         "{} {} {} {}",
         host.os, host.kernel, host.arch, host.cpu_model
     );
-    for group in groups(host) {
+    for group in groups(Some(host)) {
         for (url, title, detail, keywords) in group.entries {
             let extra = if url == "/system" {
                 hardware.as_str()
@@ -330,6 +330,22 @@ pub async fn search(State(app): State<App>, Query(query): Query<SearchQuery>) ->
         return page(app.demo(), "search", "常用入口", false, directory(&app)).into_response();
     }
     let normalized = q.to_lowercase();
+    let intent = [
+        ("网站打不开", "网站打不开"),
+        ("网页打不开", "网站打不开"),
+        ("网站无法访问", "网站打不开"),
+        ("内存不够", "进程管理"),
+        ("谁占用了内存", "进程管理"),
+        ("服务器很慢", "进程管理"),
+        ("怎么备份", "备份恢复"),
+        ("如何备份", "备份恢复"),
+        ("安装软件", "部署应用"),
+        ("安装应用", "部署应用"),
+        ("搭建网站", "部署应用"),
+        ("磁盘满了", "磁盘分析"),
+    ]
+    .into_iter()
+    .find_map(|(phrase, target)| normalized.contains(phrase).then_some(target));
     let terms: Vec<_> = normalized.split_whitespace().collect();
     // Release the sampler's read lock before awaiting the local Docker API.
     let stopped = app.node.ops.demo_worker_stopped();
@@ -341,7 +357,13 @@ pub async fn search(State(app): State<App>, Query(query): Query<SearchQuery>) ->
         } else {
             process_results(&sample.host, &normalized, stopped)
         };
-        (local_results(&sample.host, &terms), processes, stale)
+        let inputs = [intent.unwrap_or_default()];
+        let lookup = if intent.is_some() {
+            &inputs[..]
+        } else {
+            &terms[..]
+        };
+        (local_results(&sample.host, lookup), processes, stale)
     };
     let mut notice = None;
     match tokio::time::timeout(Duration::from_secs(2), app.snapshot()).await {
@@ -383,6 +405,16 @@ pub async fn search(State(app): State<App>, Query(query): Query<SearchQuery>) ->
                 a.control href="/search" { (icon("home")) "常用入口" }
             }
             (query_box(q))
+            @if results.is_empty(){
+                div.suggestions { "常用搜索"
+                    @for example in ["网站打不开","内存不够","怎么备份","安装应用"] {
+                        a href=(format!("/search?q={}",crate::ops::encode(example))){(example)}
+                    }
+                }
+            }
+            @if intent == Some("网站打不开"){
+                p.search-advice{"先检查网站对应的服务有没有启动。服务运行正常时，再核对网站配置和外部访问。"}
+            }
             section.panel.catalog {
                 p.muted.appname { "“" (q) "” · " (results.len()) " 个入口" }
                 @if results.is_empty() { p { "没有匹配的结果，试试主机名、内存、进程名或应用名称。" } }
@@ -403,7 +435,7 @@ mod tests {
     fn navigation_is_unique_and_searchable() {
         let host = crate::demo::host(3);
         let mut urls = std::collections::HashSet::new();
-        for group in groups(&host) {
+        for group in groups(Some(&host)) {
             for (url, title, _, _) in group.entries {
                 assert!(url.starts_with('/') && !url.starts_with("//") && urls.insert(url));
                 assert!(

@@ -848,6 +848,7 @@ async fn list(State(app): State<App>, Query(filter): Query<Filter>) -> Response 
                 }
                 form.os-filter method="get"{
                     input type="hidden" name="scope" value=(scope.key());
+                    @if let Some(q)=crate::navigation::term(){input type="hidden" name="via" value=(q);}
                     input type="search" name="q" value=(&filter.q) maxlength="64" placeholder="搜索服务或描述" aria-label="搜索服务或描述";
                     select name="state" aria-label="服务状态"{
                         @for (key,label) in [("","全部状态"),("failed","失败"),("active","运行中"),("inactive","已停或未加载"),("managed","可管理")] {
@@ -862,7 +863,7 @@ async fn list(State(app): State<App>, Query(filter): Query<Filter>) -> Response 
                 @if units.is_empty(){p.muted{"没有匹配的服务。"}}
                 @for u in &units[range] {
                     @let valid=unit_name(&u.unit);
-                    a.item.unit href=[valid.then(|| u.url(scope))]{
+                    a.item.unit href=[valid.then(|| crate::navigation::from_search(&u.url(scope)))]{
                         div.appname{b{(&u.unit)}small{(&u.description) @if !valid{" · 特殊名称仅展示"}}}
                         @if managed(u){span.tag{"可管理"}}
                         span.autostart{"自启 · "(u.autostart())}
@@ -946,9 +947,9 @@ async fn detail(State(app): State<App>, Path((scope, name)): Path<(Scope, String
                     (pair("依赖服务",get("Requires")))
                 }}
             }
-            section.panel.os-panel{
+            section.panel.os-panel id="recent-logs" tabindex="-1"{
                 div.row.os-head{h2{"最近日志"}
-                 a.control href=(format!("/system/logs?scope={}&unit={}",scope.key(),encode(&name))){"筛选日志"(icon("right"))}}
+                 a.control href=(crate::navigation::from_search(&format!("/system/logs?scope={}&unit={}",scope.key(),encode(&name)))){"筛选日志"(icon("right"))}}
                 (log_view(logs))
             }
         },

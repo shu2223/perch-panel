@@ -131,7 +131,10 @@ pub async fn theme(State(app): State<App>, headers: HeaderMap) -> Response {
 }
 pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    let public = matches!(path, "/login" | "/style.css" | "/mark.svg");
+    let public = matches!(
+        path,
+        "/login" | "/style.css" | "/mark.svg" | "/fonts/DM.ttf" | "/fonts/Plex.ttf"
+    );
     let mut response = if !app.gate.accepts(
         req.headers(),
         !matches!(req.method().as_str(), "GET" | "HEAD"),
@@ -159,7 +162,7 @@ pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Respon
         LIGHT.scope(light(req.headers()), next.run(req)).await
     };
     let h = response.headers_mut();
-    h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'none'; img-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".parse().unwrap());
+    h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".parse().unwrap());
     // A browser navigating via an HTML POST sends Origin: null under "no-referrer".
     h.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());

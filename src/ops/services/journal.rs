@@ -246,6 +246,9 @@ pub(super) async fn logs(State(app): State<App>, Query(mut f): Query<LogFilter>)
         "logs",
         "日志中心",
         html! {
+            @if !panel && !f.unit.is_empty(){
+                a.back.return-link href=(crate::navigation::from_search(&format!("/system/services/{}/{}#recent-logs",f.scope.key(),encode(&f.unit)))){"← 返回服务详情和最近日志"}
+            }
             section.panel.os-panel{
                 div.switches{
                     a.selected[!panel&&f.scope==Scope::System] href="/system/logs"{"系统日志"}
@@ -253,6 +256,7 @@ pub(super) async fn logs(State(app): State<App>, Query(mut f): Query<LogFilter>)
                     a.selected[panel] href="/system/logs?source=panel"{"操作记录"}
                 }
                 form.log-query method="get"{
+                    @if let Some(q)=crate::navigation::term(){input type="hidden" name="via" value=(q);}
                     @if !panel{
                         div.os-filter{
                             input type="hidden" name="scope" value=(f.scope.key());

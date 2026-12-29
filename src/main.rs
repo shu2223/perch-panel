@@ -13,6 +13,7 @@ mod host;
 mod jobs;
 mod k8s;
 mod model;
+mod navigation;
 mod notify;
 mod ops;
 mod panel;
@@ -216,7 +217,7 @@ async fn login_page(State(app): State<App>) -> Response {
         ui::login("").into_response()
     }
 }
-fn asset(kind: &'static str, data: &'static str) -> impl IntoResponse {
+fn asset(kind: &'static str, data: impl IntoResponse) -> impl IntoResponse {
     (
         [
             (header::CONTENT_TYPE, kind),
@@ -239,11 +240,30 @@ fn router(app: App) -> Router {
         .route("/logout", post(auth::logout))
         .route(
             "/style.css",
-            get(async || asset("text/css; charset=utf-8", include_str!("style.css"))),
+            get(async || {
+                asset(
+                    "text/css; charset=utf-8",
+                    concat!(
+                        include_str!("style.css"),
+                        include_str!("workspace.css"),
+                        "/*\n",
+                        include_str!("fonts/LICENSE.txt"),
+                        "*/"
+                    ),
+                )
+            }),
         )
         .route(
             "/mark.svg",
             get(async || asset("image/svg+xml", include_str!("mark.svg"))),
+        )
+        .route(
+            "/fonts/DM.ttf",
+            get(async || asset("font/ttf", include_bytes!("fonts/DM.ttf").as_slice())),
+        )
+        .route(
+            "/fonts/Plex.ttf",
+            get(async || asset("font/ttf", include_bytes!("fonts/Plex.ttf").as_slice())),
         )
         .merge(docker::routes())
         .merge(k8s::routes())
@@ -255,6 +275,7 @@ fn router(app: App) -> Router {
         .merge(panel::routes())
         .merge(auth::routes())
         .layer(DefaultBodyLimit::max(4096))
+        .layer(middleware::from_fn(navigation::location))
         .layer(middleware::from_fn_with_state(app.clone(), auth::protect))
         .with_state(app)
 }
