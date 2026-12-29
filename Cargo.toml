@@ -42,6 +42,7 @@ saphyr-parser = "0.5.0"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "net", "sync", "process", "io-util", "signal"] }
 tower-http = { version = "0.6", features = ["compression-gzip"] }
+scraper = { version = "0.29", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }

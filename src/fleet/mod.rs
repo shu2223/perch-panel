@@ -37,9 +37,10 @@ pub(crate) struct Reply {
     pub location: Option<String>,
     pub content_type: String,
     pub body64: String,
+    #[serde(default)]
+    pub attachment: bool,
 }
 impl Call {
-    #[cfg(test)]
     pub fn get(path: &str) -> Self {
         Self {
             path: path.to_owned(),
@@ -72,7 +73,14 @@ impl Call {
         ensure!(
             matches!(
                 base,
-                "" | "system" | "docker" | "sites" | "files" | "backups" | "notifications"
+                "" | "system"
+                    | "systems"
+                    | "search"
+                    | "docker"
+                    | "sites"
+                    | "files"
+                    | "backups"
+                    | "notifications"
             ),
             "该模块不允许远程访问"
         );
@@ -158,14 +166,24 @@ pub(crate) async fn execute(app: &App, level: Level, call: &Call) -> Result<Repl
         Body::empty()
     };
     let req = builder.body(body)?;
+    let operation = operation_routes()
+        .route("/", get(crate::home))
+        .route("/systems", get(crate::systems))
+        .route("/search", get(crate::search::search))
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            crate::navigation::location,
+        ));
     let response = crate::auth::LIGHT
         .scope(
             true,
-            operation_routes()
-                .route("/", get(crate::home))
-                .layer(DefaultBodyLimit::max(4096))
-                .with_state(app.clone())
-                .oneshot(req),
+            REMOTE.scope(
+                true,
+                operation
+                    .layer(DefaultBodyLimit::max(4096))
+                    .with_state(app.clone())
+                    .oneshot(req),
+            ),
         )
         .await
         .unwrap();
@@ -183,6 +201,7 @@ pub(crate) async fn execute(app: &App, level: Level, call: &Call) -> Result<Repl
             get(header::CONTENT_TYPE).unwrap_or_default(),
         )
     };
+    let attachment = response.headers().contains_key(header::CONTENT_DISPOSITION);
     let bytes = to_bytes(response.into_body(), 16 * 1024 * 1024)
         .await
         .map_err(|_| anyhow::anyhow!("响应超过 16 MiB 或读取中断"))?;
@@ -191,10 +210,43 @@ pub(crate) async fn execute(app: &App, level: Level, call: &Call) -> Result<Repl
         location,
         content_type,
         body64: B64.encode(bytes),
+        attachment,
     })
 }
 
 mod api;
+mod web;
+pub(crate) fn remote_name() -> Option<String> {
+    web::SELECTED.try_with(|v| v.0.clone()).ok()
+}
+pub(crate) fn search_url() -> String {
+    web::SELECTED
+        .try_with(|v| format!("{}/search", v.1))
+        .unwrap_or_else(|_| crate::fleet_demo::local("/search"))
+}
+tokio::task_local! {static REMOTE: bool;}
+pub(crate) fn remote() -> bool {
+    REMOTE.try_with(|v| *v).unwrap_or(false)
+}
+tokio::task_local! {pub(crate) static MANAGED: bool;}
+pub(crate) fn managed() -> bool {
+    MANAGED.try_with(|v| *v).unwrap_or(false)
+}
+impl Fleet {
+    pub(crate) fn multiple(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .state
+            .directory
+            .members
+            .values()
+            .filter(|m| !m.pending)
+            .take(2)
+            .count()
+            > 1
+    }
+}
 mod history;
 mod leadership;
 mod store;

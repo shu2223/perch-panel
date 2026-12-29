@@ -218,7 +218,9 @@ def test(root, stack):
     until(lambda: a.peer(b.id)["candidate"])
     a.api("standby", id=b.id)
     until(lambda: a.peer(b.id)["synchronized"])
-    a.api("standby", id=None)
+    a.api("standby", id=None, expected=c.id, ok=False)
+    assert a.info()["standby"] == b.id
+    a.api("standby", id=None, expected=b.id)
     until(lambda: a.info()["retiring"] is None)
     a.api("migrate", id=b.id, confirm=True)
     until(b.login)

@@ -249,7 +249,7 @@ fn router(app: App) -> Router {
     }
 }
 fn router_with(app: App, fleet: Option<fleet::Fleet>) -> Router {
-    let base = if let Some(f) = fleet {
+    let base = if let Some(f) = fleet.clone() {
         fleet::api_routes(f)
     } else {
         Router::new()
@@ -301,6 +301,7 @@ fn router_with(app: App, fleet: Option<fleet::Fleet>) -> Router {
             app.clone(),
             navigation::location,
         ))
+        .layer(axum::Extension(fleet))
         .layer(middleware::from_fn_with_state(app.clone(), auth::protect))
         .with_state(app)
 }

@@ -13,13 +13,16 @@ pub(crate) fn api_routes(f: Fleet) -> Router<App> {
             "/api/fleet",
             post(handle).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
         )
+        .merge(super::web::routes())
         .layer(Extension(f))
 }
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Op {
+pub(super) enum Op {
     Standby {
         id: Option<String>,
+        #[serde(default)]
+        expected: Option<String>,
     },
     Migrate {
         id: String,
@@ -74,7 +77,7 @@ enum Op {
     },
     Audit,
 }
-async fn handle(
+pub(super) async fn handle(
     WebState(app): WebState<App>,
     Extension(Fleet(shared, barrier)): Extension<Fleet>,
     Json(op): Json<Op>,
@@ -112,7 +115,7 @@ fn targets(s: &State, ids: &[String]) -> Result<()> {
     }
     Ok(())
 }
-async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value> {
+pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value> {
     if let Op::Migrate { id, confirm } = op {
         ensure!(confirm, "请确认管理权交接");
         return leadership::migrate(shared, id).await;
@@ -220,7 +223,13 @@ async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value> {
     let s = &db.state;
     match op {
         Op::Migrate { .. } => unreachable!(),
-        Op::Standby { id } => {
+        Op::Standby { id, expected } => {
+            if let Some(previous) = expected {
+                ensure!(
+                    db.state.directory.standby.as_ref() == Some(&previous),
+                    "备用机已变更，请刷新核对"
+                );
+            }
             leadership::standby(&mut db, id)?;
             Ok(json!({"ok":true}))
         }

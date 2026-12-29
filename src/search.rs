@@ -273,7 +273,7 @@ fn local_results(host: &Host, terms: &[&str]) -> Vec<Html> {
                 if crate::fleet_demo::center() {
                     "核对本机状态、权限与待配置项"
                 } else {
-                    "查看当前主机的模拟连接身份"
+                    "查看当前主机的连接身份"
                 },
             ));
         }

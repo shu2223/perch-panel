@@ -389,3 +389,30 @@ body .failure{border-left-color:var(--bad);color:var(--bad);background:color-mix
  .mast-actions .preview-label{font-size:10px}
 }
 @media(prefers-reduced-motion:reduce){a,button,summary,input{transition:none}}
+
+/* Live directory, review and per-host monitoring. */
+.live-target,.history-row,.live-row{display:flex;align-items:center;flex-wrap:wrap;gap:10px 20px;border-bottom:1px solid var(--border);padding:14px 0;font-size:14px;overflow-wrap:anywhere}
+.live-target{margin-bottom:22px;color:var(--muted)}
+.live-target strong,.live-row strong{color:var(--ink);margin-right:auto}
+.live-panel{margin:20px 0;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.live-panel form.stack{max-width:740px;margin:0;display:grid;gap:14px}
+.live-panel form+form{border-top:1px solid var(--line);padding-top:16px}
+.live-panel label:not(.tick){display:grid;gap:7px;min-width:0}
+.live-panel p,.live-panel small{line-height:1.7}
+.live-panel .tick{display:flex;align-items:center;gap:10px;line-height:1.55}
+.live-panel input[type=checkbox]{width:17px;height:17px;flex:none;accent-color:var(--accent)}
+.live-panel :is(textarea,input,select,button){min-width:0;max-width:100%}
+.live-panel textarea,.live-panel pre{padding:12px;border:1px solid var(--border);font:13px/1.65 var(--mono);color:var(--ink);background:var(--input);white-space:pre-wrap;overflow-wrap:anywhere}
+.live-panel textarea{width:100%}
+.live-panel code,.node-line div,.live-target>*{overflow-wrap:anywhere;min-width:0}
+.live-panel .stack>button{justify-self:start}
+.live-panel h2{font-size:18px}
+.history-row{display:grid;grid-template-columns:1.6fr repeat(3,1fr)}
+.remote-document{isolation:isolate;contain:paint;min-width:0}
+@media(max-width:800px){
+ .history-row{grid-template-columns:repeat(3,1fr);gap:8px}
+ .history-row>span:first-child{grid-column:1/-1}
+ .history-row .blocks{display:none}
+ .live-target strong{width:100%}
+ .live-panel .buttons{flex-wrap:wrap}
+}

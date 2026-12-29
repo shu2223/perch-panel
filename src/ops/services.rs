@@ -64,6 +64,7 @@ fn protected(name: &str) -> bool {
         || matches!(
             stem,
             "perch-panel"
+                | "perch-fleet"
                 | "ssh"
                 | "sshd"
                 | "dbus"
@@ -1129,6 +1130,7 @@ mod tests {
             "system:*.service",
             "user:../demo.service",
             "user:perch-panel.service",
+            "user:perch-fleet.service",
             "system:sshd@abc.service",
             "system:app.service=8787",
             "system:app.service=0",

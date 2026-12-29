@@ -263,7 +263,7 @@ fn exchange(db: &mut Store, h: &Hello, poll: Poll) -> Result<Answer> {
 pub(super) fn info(app: &App) -> Value {
     let view = app.node.reading.read().unwrap();
     let h = &view.host;
-    json!({"hostname":h.hostname,"arch":h.arch,"os":h.os,"version":env!("CARGO_PKG_VERSION"),
+    json!({"failed_services":app.node.ops.failed_status(),"hostname":h.hostname,"arch":h.arch,"os":h.os,"version":env!("CARGO_PKG_VERSION"),
  "timestamp":view.epoch,"ready":h.ready,"cpu":h.cpu,"mem_used":h.mem_used,"mem_total":h.mem_total,
  "disk_used":h.disk_used,"disk_total":h.disk_total,"rx":h.rx,"tx":h.tx,"uptime":h.uptime})
 }

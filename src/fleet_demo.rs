@@ -71,7 +71,7 @@ pub fn target() -> Option<Machine> {
     TARGET.try_with(|t| *t).ok()
 }
 pub fn center() -> bool {
-    target().is_none_or(|m| m.prefix == MACHINES[0].prefix)
+    !crate::fleet::remote() && target().is_none_or(|m| m.prefix == MACHINES[0].prefix)
 }
 
 // Only apply to trusted, already-escaped Maud fragments in the simulated host workspace.
@@ -169,7 +169,8 @@ pub fn routes(root: Router, center: App) -> Router {
             app.node.ops.configure_demo_agent();
             app.node.ops.begin_checks(&app);
         }
-        let node = crate::router_with(app.clone(), None).layer(middleware::from_fn_with_state(m, bind));
+        let node =
+            crate::router_with(app.clone(), None).layer(middleware::from_fn_with_state(m, bind));
         router = router.nest(&format!("{}/", m.prefix), node);
         hosts.push(app);
     }
@@ -185,7 +186,7 @@ pub fn routes(root: Router, center: App) -> Router {
         .with_state(Fleet(Arc::new(hosts)));
     router.merge(global)
 }
-const NAV: &[(&str, &str, &str)] = &[
+pub(crate) const NAV: &[(&str, &str, &str)] = &[
     ("/fleet", "群集概览", "home"),
     ("/fleet/servers", "服务器", "server"),
     ("/fleet/alerts", "告警中心", "network"),

@@ -114,7 +114,7 @@ pub(crate) fn fleet_page(title: &str, tree: Markup, content: Markup) -> Html<Str
     shell(true, "fleet", title, None, tree, content)
 }
 
-fn shell(
+pub(crate) fn shell(
     demo: bool,
     section: &str,
     title: &str,
@@ -130,9 +130,10 @@ fn shell(
     let query = crate::navigation::term();
     let target = crate::fleet_demo::target();
     let global = section == "fleet";
-    let many = global || target.is_some();
-    let host = crate::navigation::hostname();
-    let identity = html! {span.host-name{(&host)}@if crate::fleet_demo::center(){span.role-tag{"管理中心"}}@else{span.agent-role{"Agent"}}};
+    let managed = crate::fleet::managed();
+    let many = global || target.is_some() || managed;
+    let host = crate::fleet::remote_name().unwrap_or_else(crate::navigation::hostname);
+    let identity = html! {span.host-name{(&host)}@if crate::fleet::remote_name().is_none() && crate::fleet_demo::center(){span.role-tag{"管理中心"}}@else{span.agent-role{"Agent"}}};
     doc(
         title,
         refresh,
@@ -149,11 +150,11 @@ fn shell(
                 }
                 @if global && title!="服务器" {
                     form.global-search action="/fleet/servers" method="get" role="search"{
-                        input type="search" name="q" placeholder="搜索服务器、地区或连接状态" aria-label="查找服务器" maxlength="64";
+                        input type="search" name="q" placeholder="搜索服务器、分组或连接状态" aria-label="查找服务器" maxlength="64";
                         button aria-label="搜索"{(icon("search"))}
                     }
                 }@else if section!="search" && !global{
-                    form.global-search action=(crate::fleet_demo::local("/search")) method="get" role="search"{
+                    form.global-search action=(crate::fleet::search_url()) method="get" role="search"{
                         input name="q" type="search" value=(query.as_deref().unwrap_or("")) placeholder="搜索功能、进程或容器" aria-label="搜索功能、指标、进程或容器" maxlength="64";
                         button aria-label="搜索"{(icon("search"))}
                     }
@@ -170,7 +171,7 @@ fn shell(
                 }
             }
             @let nav=html!{
-                @if target.is_some(){a.fleet-back href="/fleet"{(icon("back"))"群集概览"}}
+                @if !global && (managed || target.is_some()){a.fleet-back href="/fleet"{(icon("back"))"群集概览"}}
                 (tree)
             };
             div id="panel-tree" popover="auto" aria-label="管理目录"{
@@ -709,7 +710,7 @@ pub fn system(view: &Reading, demo: bool) -> Html<String> {
                 }p.muted{"按当前网卡计数，排除回环和常见 Docker 虚拟接口。网卡重建或主机重启可能导致计数重置。"}a.more href="/system/network"{(icon("network"))"端口与分时流量"}}
                 section.panel {h2{(if crate::fleet_demo::center(){"面板"}else{"Agent"})}dl{
                     (pair("版本",env!("CARGO_PKG_VERSION")))(pair("数据来源",if demo{"模拟主机"}else{"本机"}))
-                    (pair("趋势图",if crate::fleet_demo::center(){"近 1 小时 · 保存情况见面板管理"}else{"近 1 小时 · 模拟采样"}))
+                    (pair("趋势图",if crate::fleet_demo::center(){"近 1 小时 · 保存情况见面板管理"}else if demo{"近 1 小时 · 模拟采样"}else{"近 1 小时 · Agent 采样"}))
                 }div.buttons.os-actions{
                     @if crate::fleet_demo::center(){
                         a.control href="/system/panel"{(icon("monitor"))"面板管理"}

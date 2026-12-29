@@ -10,6 +10,19 @@ pub async fn location(
     next: Next,
 ) -> Response {
     let uri = req.uri().clone();
+    let managed = req
+        .extensions()
+        .get::<Option<crate::fleet::Fleet>>()
+        .and_then(Option::as_ref);
+    if let Some(f) = managed
+        && uri.path_and_query().is_some_and(|p| p.as_str() == "/")
+        && req.method() == axum::http::Method::GET
+        && f.multiple()
+    {
+        use axum::response::IntoResponse;
+        return axum::response::Redirect::to("/fleet").into_response();
+    }
+    let enabled = managed.is_some();
     // Only GET navigation carries UI state. Preserve every application parameter
     // byte for byte so that strict query extractors still reject unknown fields.
     if req.method() == axum::http::Method::GET
@@ -42,7 +55,7 @@ pub async fn location(
                 {
                     return crate::fleet_demo::agent_settings(req.method());
                 }
-                next.run(req).await
+                crate::fleet::MANAGED.scope(enabled, next.run(req)).await
             }),
         )
         .await
@@ -137,7 +150,7 @@ pub fn tree() -> Html {
 pub fn menu(entries: &[Entry], current: &str) -> Html {
     html! {nav.tree aria-label="管理目录"{
         @for &(url,title,key) in entries {
-            a href=(url) aria-current=[(url==current).then_some("page")]{
+            a href=(if url=="/" && crate::fleet::managed(){"/?local=1"}else{url}) aria-current=[(url==current).then_some("page")]{
                 (crate::ui::icon(key)) (title)
             }
         }
@@ -203,10 +216,22 @@ pub fn risk_note() -> Html {
         && (path.starts_with("/system/panel")
             || path.starts_with("/system/maintenance")
             || path.starts_with("/system/access/key")
+            || path.contains("perch-fleet.service")
             || path.contains("perch-panel.service"))
     {
         html! {div.warn.center-risk{(crate::ui::icon("alert"))span{"当前主机承载管理中心。重启主机、切换面板版本或更换密钥可能中断管理访问。请先确认可从服务商控制台恢复访问。"}}}
     } else {
         html! {}
     }
+}
+
+pub(crate) fn agent_tree(prefix: &str, path: &str) -> Html {
+    let current = module(path.split('?').next().unwrap_or("/"));
+    html! {nav.tree aria-label="管理目录"{
+        @for &(url,title,key) in MODULES{
+            a href=(format!("{prefix}{url}")) aria-current=[(url==current).then_some("page")]{
+                (crate::ui::icon(key)) (title)
+            }
+        }
+    }}
 }
