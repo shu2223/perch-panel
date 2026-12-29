@@ -402,14 +402,17 @@ fn tools(opt: &Options) -> Markup {
         a.control.square.layout href=(opt.href(opt.minutes(),!opt.single(),opt.paused(),true)) title=(layout) aria-label=(layout){(icon(if opt.single(){"home"}else{"one"}))}
     }}
 }
-fn meter(name: &str, id: &str, value: Option<f32>, detail: String) -> Markup {
+pub(crate) fn blocks(percent: f64, width: usize) -> Markup {
+    let filled = (percent.clamp(0., 100.) * width as f64 / 100.).round() as usize;
+    html! {span.blocks aria-hidden="true"{b{("█".repeat(filled))}("░".repeat(width-filled))}}
+}
+
+fn meter(name: &str, id: &str, value: Option<f32>, detail: Markup) -> Markup {
     html! {
         a.reading href=(format!("#{id}")){
             span{(name)}
             @if let Some(v)=value.filter(|v|v.is_finite()){
-                @let blocks=(v.clamp(0.,100.)*0.28).round() as usize;
-                span.gauge{span.blocks aria-hidden="true"{b{("█".repeat(blocks))}("░".repeat(28-blocks))}
-                    (format!("{v:02.0}%"))}
+                span.gauge{(blocks(v.into(),28)) (format!("{v:02.0}%"))}
             }@else{span.gauge{"数据不足"}}
             span{(detail)}
         }
@@ -424,20 +427,19 @@ fn overview(h: &Host) -> Markup {
             "暂无数据".into()
         }
     };
-    let capacity = |used, total| {
-        if total > 0 {
-            format!("{} / {}", size(used), size(total))
-        } else {
-            String::new()
-        }
+    let capacity = |used: u64, total: u64, available: &str| {
+        html! { @if total>0 {
+            "已用 "(size(used))" / "(size(total))
+            small{(available)" "(size(total.saturating_sub(used)))}
+        }}
     };
     html! {
         div.overview{
             section{
                 div.row{h2{"资源使用率"}button popovertarget="metrics-help"{"怎么看这些数据？"}}
-                (meter("CPU","cpu",(h.ready && h.cores>0).then_some(h.cpu),if h.cores>0 {format!("{} 核",h.cores)}else{String::new()}))
-                (meter("内存","memory",percent(h.mem_used,h.mem_total),capacity(h.mem_used,h.mem_total)))
-                (meter("系统盘","disk",percent(h.disk_used,h.disk_total),capacity(h.disk_used,h.disk_total)))
+                (meter("CPU","cpu",(h.ready && h.cores>0).then_some(h.cpu),html!{@if h.cores>0{"共 "(h.cores)" 核"}}))
+                (meter("内存","memory",percent(h.mem_used,h.mem_total),capacity(h.mem_used,h.mem_total,"可用")))
+                (meter("系统盘","disk",percent(h.disk_used,h.disk_total),capacity(h.disk_used,h.disk_total,"剩余")))
             }
             section{
                 div.row{h2{"网络流量"}a href="/system/network"{"查看端口 →"}}
@@ -450,7 +452,8 @@ fn overview(h: &Host) -> Markup {
             div.row{h2{"资源使用率怎么看？"}button popovertarget="metrics-help" popovertargetaction="hide" autofocus{"[ 关闭 ]"}}
             p{"点击指标可查看对应曲线。短暂升高很常见，先看高占用持续多久，再看网站是否变慢。"}
             p{"CPU 表示所有核心合计用了多少计算能力。内存紧张时，可以对照进程用量找原因。"}
-            p{"系统盘显示已用和总容量。空间快用完时，先查哪个目录增长最快，再决定怎么处理。"}
+            p{"系统盘显示已用、总容量和剩余空间。空间快用完时，先查哪个目录增长最快，再决定怎么处理。"}
+            p{"曲线下方的平均值和峰值只统计所选时段的有效采样。要找出短时高峰，可以暂停刷新，再按峰值时间对照日志。时间统一按 UTC 显示。"}
             div.suggestions{a href="/system/processes"{"查看进程"}a href="/system/storage"{"分析磁盘"}}
         }
     }
@@ -544,8 +547,7 @@ fn usage(value: Option<f32>) -> Markup {
     html! {
         @if let Some(p)=value{
             div.usage.caution[p>=65.].danger[p>=90.]{
-                span{(format!("{p:.1}%"))}
-                progress max="100" value=(format!("{p:.2}")) aria-label="占用比例"{}
+                (blocks(p.into(),12))span{(format!("{p:.1}%"))}
             }
         }@else{"—"}
     }

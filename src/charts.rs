@@ -51,6 +51,14 @@ struct Frame {
     epoch: u64,
     values: Vec<Option<f64>>,
 }
+#[derive(Default)]
+struct Stats {
+    current: Option<f64>,
+    average: f64,
+    peak: Option<(f64, u64)>,
+    count: usize,
+}
+
 struct Chart<'a> {
     labels: Vec<(&'a str, &'a str)>,
     unit: Unit,
@@ -104,6 +112,61 @@ fn buckets(frames: &[Frame], stack: bool, cadence: u64) -> Vec<Option<&Frame>> {
 }
 
 impl Chart<'_> {
+    // The plot keeps spikes when compressing a window. Its buckets cannot be
+    // used for averages, or even for the peak of an individual stacked series.
+    fn stats(&self, index: usize) -> Stats {
+        let mut stats = Stats::default();
+        for frame in &self.frames {
+            stats.current = frame.values[index].filter(|v| v.is_finite());
+            if let Some(v) = stats.current {
+                stats.count += 1;
+                stats.average += (v - stats.average) / stats.count as f64;
+                if stats.peak.is_none_or(|(peak, _)| v >= peak) {
+                    stats.peak = Some((v, frame.epoch));
+                }
+            }
+        }
+        stats
+    }
+
+    fn readout(&self) -> Html {
+        let rows = |range: std::ops::Range<usize>| {
+            html! {
+                @for index in range {
+                    @let (label, color) = self.labels[index];
+                    @let stats = self.stats(index);
+                    div.series{
+                        @if self.labels.len()>1 {
+                            div.series-label{i class=(color){}(label)}
+                        }
+                        dl{
+                            div{dt{"当前"}dd{(stats.current.map_or_else(||"—".into(),|v|self.unit.value(v)))}}
+                            div{dt{"平均"}dd{ @if stats.count>0{(self.unit.value(stats.average))}@else{"—"} }}
+                            div{dt{"峰值"}dd{ @if let Some((v,_))=stats.peak{(self.unit.value(v))}@else{"—"} }}
+                            div{dt{"峰值时间"}dd{ @if let Some((_,time))=stats.peak{time title=(crate::ui::date(time)){(stamp(time,true))}}@else{"—"} }}
+                        }
+                    }
+                }
+            }
+        };
+        let count = self.labels.len();
+        html! {
+            div.readout{
+                (rows(0..count.min(2)))
+                @if count>2 {
+                    details.explain{
+                        summary{"其余 "(count-2)" 项"}
+                        (rows(2..count))
+                    }
+                }
+                details.explain.chart-note{
+                    summary{"UTC · 统计说明"}
+                    p{"当前值取最后一次采样。平均值按所选时段内的有效样本计算，缺测显示为 —，不计入平均值。峰值相同时取最近一次。曲线较长时只展示部分采样点。"}
+                }
+            }
+        }
+    }
+
     fn draw(&self, cadence: u64) -> Html {
         if self.frames.is_empty()
             || self
@@ -195,7 +258,7 @@ impl Chart<'_> {
                     div.probes{
                         @for (i,frame) in points.iter().enumerate(){
                             @if let Some(f)=frame{
-                                div.probe.flipped[i>=(n/2)] tabindex=[(i==n-1).then_some("0")]{
+                                div.probe.flipped[i>=(n/2)] tabindex=(if i==n-1{"0"}else{"-1"}){
                                     div.tip{
                                         strong{(stamp(f.epoch,true))" UTC"}
                                         @for ((label,color),v) in self.labels.iter().zip(&f.values){
@@ -217,6 +280,7 @@ impl Chart<'_> {
                     }
                 }
             }
+            (self.readout())
         }
     }
 }
@@ -372,11 +436,7 @@ pub fn grid(view: &Reading, data: &History, opt: &Options) -> Html {
     let cpu = panel(
         "cpu",
         "CPU 使用率",
-        &if h.ready && h.cores != 0 {
-            format!("整机平均使用率 · {:.1}%", h.cpu)
-        } else {
-            "整机平均使用率".into()
-        },
+        "按整机所有核心的总算力计算",
         html! {},
         if h.cores > 0 {
             single("CPU", "blue", Unit::Percent, None, &|p| Some(p.cpu as f64))
@@ -560,6 +620,40 @@ pub fn grid(view: &Reading, data: &History, opt: &Options) -> Html {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn summary_uses_raw_samples_and_never_carries_a_missing_value_forward() {
+        let chart = Chart {
+            labels: vec![("a", "blue"), ("b", "green")],
+            unit: Unit::Percent,
+            stack: true,
+            fixed: None,
+            frames: (0..200)
+                .map(|epoch| Frame {
+                    epoch,
+                    values: vec![
+                        Some(if epoch == 65 { 100. } else { 0. }),
+                        (epoch == 64).then_some(12.),
+                    ],
+                })
+                .collect(),
+        };
+        let output = chart.draw(1).into_string();
+        for expected in [
+            "0.50%",
+            "00:01:05",
+            "12.00%",
+            "00:01:04",
+            "当前",
+            "峰值时间",
+            "平均",
+        ] {
+            assert!(output.contains(expected), "{expected}");
+        }
+        let stats = chart.stats(1);
+        assert_eq!(stats.current, None);
+        assert_eq!(stats.count, 1);
+        assert_eq!(stats.peak, Some((12., 64)));
+    }
     #[test]
     fn disconnects_leave_gaps_and_warmup_values_are_missing() {
         let frames = [0, 15, 75, 90].map(|epoch| Frame {

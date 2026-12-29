@@ -288,8 +288,7 @@ async fn render(app: &App, root: &str, result: Option<Result<Scan>>) -> Response
                             div.mount-row{
                                 div.appname{b{(&d.path)}small{(&d.kind)}}
                                 div.usage.caution[percent>=65.].danger[percent>=90.]{
-                                    span{(format!("{percent:.1}%"))}
-                                    progress max="100" value=(format!("{percent:.2}")) aria-label="已占用比例"{}
+                                    (crate::ui::blocks(percent,28))span{(format!("{percent:.1}%"))}
                                 }
                                 span{(size(d.free))" 可用 / "(size(d.total))}
                             }

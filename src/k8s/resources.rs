@@ -157,7 +157,7 @@ fn gauge(sample: &Value, node: Option<&Node>, key: &str) -> Markup {
                  @if let Some(max)=capacity { " / " (units(max,key)) } }
             @if let (Some(n),Some(max))=(value,capacity) {
                 @let pct=100.*n/max;
-                div { meter min="0" max="100" low="70" high="90" optimum="0" value=(pct.min(100.)) aria-label=(key) {} (format!("{pct:.0}%")) }
+                div.usage.caution[pct>=70.].danger[pct>=90.] { (crate::ui::blocks(pct,12)) (format!("{pct:.0}%")) }
             }
         }
     }

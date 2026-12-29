@@ -266,7 +266,7 @@ async fn detail(State(app): State<App>, Path(id): Path<String>) -> Response {
                 p.muted{@if state.pulled{"已完成拉取"}@else{"已完成 "(done)" / "(state.layers.len())" 个已报告的镜像层"} @if bytes>0{" · 上报下载量 "(size(bytes))}}
             }
             @if let Some((_,outcome))=&state.outcome{
-                @match outcome{Ok(msg)=>p.hint{(msg)},Err(msg)=>p.warn{(msg)}}
+                @match outcome{Ok(msg)=>p.hint.success role="status"{(msg)},Err(msg)=>p.warn.failure role="alert"{(msg)}}
             }
             div.buttons.os-actions{
                 @if matches!(job.label,"备份卷"|"恢复卷"){a.control href="/docker/backups"{"卷备份"}}

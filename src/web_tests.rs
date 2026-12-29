@@ -166,6 +166,56 @@ async fn demo_writes_are_explicit_local_and_persist_across_views() {
     assert!(!overview.contains("异常退出"));
 }
 #[tokio::test]
+async fn deployment_explains_local_access_and_keeps_choices_on_return() {
+    let app = panel(true);
+    let route = "/docker/new/nginx";
+    let page = body(send(&app, route, None, ORIGIN, "").await).await;
+    for term in [
+        "英文",
+        "127.0.0.1",
+        "不对公网开放",
+        "峰值",
+        "预留",
+        "退出",
+        "如何选",
+    ] {
+        assert!(page.contains(term), "{term}");
+    }
+    assert!(!page.contains("<script"));
+    assert!(page.contains("512 MiB · 整机 6.25%"));
+    let over = body(
+        send(
+            &app,
+            route,
+            Some("name=my-web&port=8319&memory=16384"),
+            ORIGIN,
+            "",
+        )
+        .await,
+    )
+    .await;
+    assert!(over.contains("超过主机的物理内存"));
+    let values = "name=my-web&port=8319&cpu=50&memory=512&confirm=edit";
+    let edit = body(send(&app, route, Some(values), ORIGIN, "").await).await;
+    assert!(edit.contains("预览部署") && edit.contains("my-web") && edit.contains("8319"));
+    assert!(edit.contains("value=\"50\" selected") && edit.contains("value=\"512\" selected"));
+    let bad = body(
+        send(
+            &app,
+            route,
+            Some("name=oops!&port=8319&cpu=50&memory=512"),
+            ORIGIN,
+            "",
+        )
+        .await,
+    )
+    .await;
+    assert!(
+        bad.contains("名称须") && bad.contains("oops!") && bad.contains("value=\"512\" selected")
+    );
+}
+
+#[tokio::test]
 async fn deployment_checks_resource_choices_before_accepting_a_job() {
     let app = panel(true);
     let route = "/docker/new/nginx";
@@ -1876,6 +1926,20 @@ async fn resizing_reuses_the_image_and_volume_and_rolls_back_the_limits() {
     .await;
     let volume = format!("perch-rss-{}", &original["/docker/c/".len()..][..16]);
     assert!(preview.contains("不设上限 → 0.5 核") && preview.contains(&volume));
+    assert!(preview.contains("回退不会恢复卷内数据"));
+    let settings = body(
+        send(
+            &app,
+            &route,
+            Some(&format!("{form}&confirm=edit")),
+            ORIGIN,
+            "",
+        )
+        .await,
+    )
+    .await;
+    assert!(settings.contains("预览调整") && settings.contains("value=\"384\" selected"));
+    assert!(settings.contains("0.5 核 · 整机 12.5%"));
     assert_eq!(field(&preview, "image"), image);
     assert!(get(&original).await.contains("调整资源"));
     let confirmed = format!("{form}&confirm=yes&ack=yes");

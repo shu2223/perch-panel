@@ -47,7 +47,7 @@ const APPS: [Template; 3] = [
     Template {
         slug: "nginx",
         title: "Nginx",
-        desc: "启动一个网页服务器，用欢迎页验证首次部署。",
+        desc: "让服务器显示一个示例网页。即使还没准备好自己的网站，也可以先试试部署。",
         image: "nginx:stable-alpine",
         port: 8080,
         internal: 80,
@@ -92,7 +92,7 @@ impl Template {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
         {
-            return Err("名称须为 2–40 位，以字母或数字开头，可包含短横线、下划线和点。".into());
+            return Err("名称须为 2–40 个字符，以英文字母或数字开头，只能使用英文字母、数字、短横线、下划线和点。".into());
         }
         if form.port < 1024 || form.port == panel {
             return Err("请选择 1024–65535 之间的端口，并避开面板端口。".into());
@@ -308,13 +308,26 @@ fn setup_page(app: &App, t: &Template, form: &Config, msg: &str) -> Response {
         "配置应用",
         html! {
             (start_link())
-            section.panel.narrow{
+            section.panel.narrow.setup{
                 h1{"部署 "(t.title)}p.muted{(t.desc)}
+                @if !msg.is_empty(){div.warn role="alert"{(msg)}}
                 form.stack method="post"{
-                    label{"应用名称" input required name="name" value=(&form.name) minlength="2" maxlength="40";}
-                    label{"服务器端口" input required type="number" name="port" value=(form.port) min="1024" max="65535";}
+                    label{"应用名称" input required name="name" value=(&form.name) minlength="2" maxlength="40" aria-describedby="name-tip";}
+                    p.field-note id="name-tip"{"用这个名字在 Docker 里找应用、看日志。它不会改变网站域名。"}
+                    details.explain{
+                        summary{"怎么起名？"}
+                        p{"第一次可以沿用模板名。同一台服务器上不能重名，部署第二份时可以加上用途，例如 " code{(t.slug)"-test"} "。"}
+                        p{"用英文字母或数字开头，共 2–40 个字符。还可以用短横线、下划线和点。"}
+                    }
+                    label{"服务器端口" input required type="number" name="port" value=(form.port) min="1024" max="65535" aria-describedby="port-tip";}
+                    p.field-note id="port-tip"{"服务器通过这个号码找到应用。仅限服务器本机访问，不对公网开放。"}
+                    details.explain{
+                        summary{"端口被占用怎么办？"}
+                        p{"可以先用模板的 "(t.port)"。如果提示占用，先到「网络与端口」查看监听端口，换一个空闲的号码（1024–65535），避开面板端口 "(app.port)"。不用停掉原有服务。"}
+                        p{"例如，填 "(t.port)" 时，服务器会把 " code{"127.0.0.1:"(t.port)} " 的请求转给容器内的 "(t.internal)" 端口。从自己的电脑访问还需配置 SSH 转发或 HTTPS 反向代理。"}
+                    }
                     (limits::choices(&ResourceLimits{cpu:form.cpu,memory:form.memory},app))
-                    @if !msg.is_empty(){div.warn{(msg)}}
+                    p.field-note{"下一步只核对配置，确认后才会部署。"}
                     div.buttons{a.control href="/docker/new"{"返回应用库"} button.primary{"预览部署"}}
                 }
             }
@@ -351,6 +364,9 @@ async fn deploy(
     if let Err(msg) = limits::capacity(&app, plan.limits) {
         return setup_page(&app, t, &form, msg);
     }
+    if form.confirm.as_deref() == Some("edit") {
+        return setup_page(&app, t, &form, "");
+    }
     if form.confirm.as_deref() != Some("yes") {
         return render(
             &app,
@@ -365,12 +381,14 @@ async fn deploy(
                         (pair("重启策略","随 Docker 启动，手动停止后保持停止"))
                         (limits::summary(plan.limits))
                     }
-                    p.hint{@if app.demo(){"仅模拟部署，不会下载镜像或访问服务器。"}@else{"仅绑定服务器本机。远程访问需配置端口转发或 HTTPS 反向代理。任务在后台运行，首次拉取上限为 20 分钟。请勿重复提交。"}}
+                    p.hint{@if app.demo(){"仅模拟部署和访问检查，不会下载镜像或访问服务器。"}@else{"仅绑定服务器本机，不对公网开放。首次拉取镜像最多等待 20 分钟，请勿重复提交。"}}
+                    (limits::review(plan.limits,&app))
+                    p.muted{"部署后，在任务结果中查看本机 HTTP 响应。如果检查失败，先核对容器状态和日志，容器可能已经创建。"}
                     form.buttons method="post"{
                         input type="hidden" name="name" value=(&plan.name);
                         input type="hidden" name="port" value=(plan.port);
                         (limits::hidden(plan.limits))
-                        a.control href=(format!("/docker/new/{}",t.slug)){"返回配置"}
+                        button.control name="confirm" value="edit"{"返回配置"}
                         button.primary name="confirm" value="yes"{"确认部署"}
                     }
                 }
