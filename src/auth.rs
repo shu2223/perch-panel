@@ -85,6 +85,9 @@ impl Gate {
         let secure = if self.secure { "; Secure" } else { "" };
         format!("perch={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")
     }
+    pub(crate) fn end_term(&self) {
+        self.access.lock().unwrap().sessions.clear();
+    }
     fn signed_in(&self, headers: &HeaderMap) -> bool {
         let Some(id) = session_id(headers) else {
             return false;

@@ -20,7 +20,7 @@ fn address(text: &str) -> Option<SocketAddr> {
         8 => IpAddr::from(word(hex)?),
         32 => {
             let mut data = [0u8; 16];
-            for (i, chunk) in data.chunks_exact_mut(4).enumerate() {
+            for (i, chunk) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 chunk.copy_from_slice(&word(&hex[i * 8..i * 8 + 8])?);
             }
             IpAddr::from(data)
