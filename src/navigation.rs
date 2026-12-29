@@ -35,12 +35,12 @@ pub async fn location(
         .scope(
             name,
             LOCATION.scope(uri, async move {
-                if !crate::fleet::center()
+                if !crate::fleet_demo::center()
                     && ["/system/panel", "/system/access", "/system/checks"]
                         .iter()
                         .any(|base| req.uri().path().starts_with(base))
                 {
-                    return crate::fleet::agent_settings(req.method());
+                    return crate::fleet_demo::agent_settings(req.method());
                 }
                 next.run(req).await
             }),
@@ -147,7 +147,7 @@ pub fn menu(entries: &[Entry], current: &str) -> Html {
 pub fn secondary() -> Html {
     let url = path();
     let links: &[(&str, &str)] = match module(&url) {
-        "/system/checks" if !crate::fleet::center() => &[
+        "/system/checks" if !crate::fleet_demo::center() => &[
             ("/system/checks", "Agent 状态"),
             ("/notifications", "消息通知"),
         ],
@@ -175,7 +175,7 @@ pub fn secondary() -> Html {
         ],
         _ => return html! {},
     };
-    let selected = if !crate::fleet::center()
+    let selected = if !crate::fleet_demo::center()
         && module(&url) == "/system/checks"
         && !url.starts_with("/notifications")
     {
@@ -199,7 +199,7 @@ pub fn secondary() -> Html {
 
 pub fn risk_note() -> Html {
     let path = path();
-    if crate::fleet::center()
+    if crate::fleet_demo::center()
         && (path.starts_with("/system/panel")
             || path.starts_with("/system/maintenance")
             || path.starts_with("/system/access/key")

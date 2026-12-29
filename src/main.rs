@@ -9,6 +9,7 @@ mod document;
 mod engine;
 mod files;
 mod fleet;
+mod fleet_demo;
 mod history;
 mod host;
 mod jobs;
@@ -84,7 +85,7 @@ impl Node {
         ops: Arc<ops::Operations>,
         files: files::Files,
         sites: sites::Sites,
-        machine: Option<fleet::Machine>,
+        machine: Option<fleet_demo::Machine>,
     ) -> Self {
         ops.start();
         let records = panel::records::Records::new(demo);
@@ -190,7 +191,7 @@ async fn home(
     headers: axum::http::HeaderMap,
     Query(options): Query<Options>,
 ) -> Response {
-    if app.demo() && uri.query().is_none() && fleet::multi(&headers, app.port) {
+    if app.demo() && uri.query().is_none() && fleet_demo::multi(&headers, app.port) {
         return Redirect::to("/fleet").into_response();
     }
     if options.term().chars().count() > 64 {
@@ -240,20 +241,26 @@ fn asset(kind: &'static str, data: impl IntoResponse) -> impl IntoResponse {
     )
 }
 fn router(app: App) -> Router {
-    let root = host_router(app.clone());
+    let root = router_with(app.clone(), None);
     if app.demo() {
-        fleet::routes(root, app)
+        fleet_demo::routes(root, app)
     } else {
         root
     }
 }
-fn host_router(app: App) -> Router {
+fn router_with(app: App, fleet: Option<fleet::Fleet>) -> Router {
+    let base = if let Some(f) = fleet {
+        fleet::api_routes(f)
+    } else {
+        Router::new()
+    };
     Router::new()
+        .merge(base)
         .route(
             "/",
             get(home).layer(CompressionLayer::new().quality(CompressionLevel::Fastest)),
         )
-        .route("/system", get(system))
+        .merge(fleet::operation_routes())
         .route("/systems", get(systems))
         .route("/search", get(search::search))
         .route("/theme", post(auth::theme))
@@ -286,13 +293,7 @@ fn host_router(app: App) -> Router {
             "/fonts/Plex.ttf",
             get(async || asset("font/ttf", include_bytes!("fonts/Plex.ttf").as_slice())),
         )
-        .merge(docker::routes())
         .merge(k8s::routes())
-        .merge(ops::routes())
-        .merge(files::routes())
-        .merge(jobs::routes())
-        .merge(sites::routes())
-        .merge(notify::routes())
         .merge(panel::routes())
         .merge(auth::routes())
         .layer(DefaultBodyLimit::max(4096))
@@ -306,6 +307,11 @@ fn host_router(app: App) -> Router {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), String> {
+    if !cfg!(all(windows, feature = "desktop-demo"))
+        && let Some(arg) = env::args().nth(1).filter(|s| s.starts_with("--fleet-"))
+    {
+        return fleet::command(&arg).map_err(|e| format!("{e:#}"));
+    }
     if let Some(result) = panel::command(&env::args().skip(1).collect::<Vec<_>>()) {
         return result.map_err(str::to_owned);
     }
@@ -370,21 +376,32 @@ async fn main() -> Result<(), String> {
     } else {
         return Err("后台运行需要 PERCH_TOKEN_FILE，避免登录密钥进入日志。".into());
     };
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .map_err(|e| format!("无法监听本机端口 {port}，{e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|_| "无法确认本机监听地址。")?
-        .port();
+    let managed = env::var_os("PERCH_FLEET_DIR").is_some() && !demo;
+    if managed && env::var_os("PERCH_TOKEN_FILE").is_none() {
+        return Err("请为本机单独设置 PERCH_TOKEN_FILE".into());
+    }
+    let listener = if managed {
+        None
+    } else {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .map_err(|e| format!("无法监听本机端口 {port}，{e}"))?;
+        port = listener
+            .local_addr()
+            .map_err(|_| "无法确认本机监听地址。")?
+            .port();
+        Some(listener)
+    };
     let gate = Arc::new(Gate::new(port, token.clone(), origin.clone())?);
     let ops = ops::Operations::new(demo, port)?;
     let files = files::Files::new(demo)?;
     let sites = sites::Sites::new(demo, port, origin.as_deref());
-    println!(
-        "Perch · {}",
-        origin.unwrap_or_else(|| format!("http://127.0.0.1:{port}"))
-    );
+    if !managed {
+        println!(
+            "Perch · {}",
+            origin.unwrap_or_else(|| format!("http://127.0.0.1:{port}"))
+        );
+    }
     if demo {
         println!("演示模式 · 仅使用模拟数据，不连接本机、Docker 或 Kubernetes。")
     }
@@ -403,6 +420,12 @@ async fn main() -> Result<(), String> {
     notify::start(&app);
     sites::start(&app);
     let node = app.node.clone();
+    let Some(listener) = listener else {
+        return tokio::select! {
+           result=fleet::serve(app)=>result.map_err(|e|format!("{e:#}")),
+           _=shutdown(node)=>Ok(())
+        };
+    };
     #[cfg(all(windows, feature = "desktop-demo"))]
     {
         println!("保留这个窗口以继续演示。按 Ctrl+C 或关闭窗口即可退出。");

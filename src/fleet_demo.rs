@@ -169,7 +169,7 @@ pub fn routes(root: Router, center: App) -> Router {
             app.node.ops.configure_demo_agent();
             app.node.ops.begin_checks(&app);
         }
-        let node = crate::host_router(app.clone()).layer(middleware::from_fn_with_state(m, bind));
+        let node = crate::router_with(app.clone(), None).layer(middleware::from_fn_with_state(m, bind));
         router = router.nest(&format!("{}/", m.prefix), node);
         hosts.push(app);
     }

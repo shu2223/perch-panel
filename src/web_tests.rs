@@ -2933,3 +2933,32 @@ async fn module_names_and_agent_settings_are_searchable_in_context() {
         );
     }
 }
+
+#[tokio::test]
+async fn fleet_target_checks_permissions_before_dispatch() {
+    use crate::fleet::{Call, Level, execute};
+    let app = test_app(true);
+    let mut call = Call::get("/system");
+    assert_eq!(execute(&app, Level::Read, &call).await.unwrap().status, 200);
+    call.path = "/docker/new/nginx".into();
+    call.form = Some("name=fleet&port=8073".into());
+    assert!(execute(&app, Level::Read, &call).await.is_err());
+    assert_eq!(
+        execute(&app, Level::Standard, &call).await.unwrap().status,
+        200
+    );
+    call.path = "/system/maintenance".into();
+    assert!(execute(&app, Level::Standard, &call).await.is_err());
+    for path in [
+        "/login",
+        "/system/panel",
+        "/api/fleet",
+        "//evil",
+        "/system/../login",
+        "/files/%2e%2e/login",
+        "/system/access",
+    ] {
+        call.path = path.into();
+        assert!(execute(&app, Level::Full, &call).await.is_err(), "{path}");
+    }
+}

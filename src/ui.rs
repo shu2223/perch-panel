@@ -92,7 +92,7 @@ pub(crate) fn layout(
     content: Markup,
 ) -> Html<String> {
     let query = crate::navigation::term();
-    let content = crate::fleet::scoped(html! {
+    let content = crate::fleet_demo::scoped(html! {
         @if section!="search" && let Some(q)=&query{
             a.return-link href=(format!("/search?q={}",crate::ops::encode(q))){"← 返回搜索结果"}
         }
@@ -105,7 +105,7 @@ pub(crate) fn layout(
         section,
         title,
         refresh,
-        crate::fleet::scoped(crate::navigation::tree()),
+        crate::fleet_demo::scoped(crate::navigation::tree()),
         content,
     )
 }
@@ -128,11 +128,11 @@ fn shell(
         "切换浅色"
     };
     let query = crate::navigation::term();
-    let target = crate::fleet::target();
+    let target = crate::fleet_demo::target();
     let global = section == "fleet";
     let many = global || target.is_some();
     let host = crate::navigation::hostname();
-    let identity = html! {span.host-name{(&host)}@if crate::fleet::center(){span.role-tag{"管理中心"}}@else{span.agent-role{"Agent"}}};
+    let identity = html! {span.host-name{(&host)}@if crate::fleet_demo::center(){span.role-tag{"管理中心"}}@else{span.agent-role{"Agent"}}};
     doc(
         title,
         refresh,
@@ -144,7 +144,7 @@ fn shell(
                 @if !global{
                     @if target.is_some(){
                         button.host-identity popovertarget="host-picker" title="切换服务器"{(identity)(icon("chevron"))}
-                        (crate::fleet::switcher())
+                        (crate::fleet_demo::switcher())
                     }@else{div.host-identity{(identity)}}
                 }
                 @if global && title!="服务器" {
@@ -153,7 +153,7 @@ fn shell(
                         button aria-label="搜索"{(icon("search"))}
                     }
                 }@else if section!="search" && !global{
-                    form.global-search action=(crate::fleet::local("/search")) method="get" role="search"{
+                    form.global-search action=(crate::fleet_demo::local("/search")) method="get" role="search"{
                         input name="q" type="search" value=(query.as_deref().unwrap_or("")) placeholder="搜索功能、进程或容器" aria-label="搜索功能、指标、进程或容器" maxlength="64";
                         button aria-label="搜索"{(icon("search"))}
                     }
@@ -707,11 +707,11 @@ pub fn system(view: &Reading, demo: bool) -> Html<String> {
                 section.panel {h2{"累计网络流量"}dl{
                     (pair("已接收",total(h.rx_total)))(pair("已发送",total(h.tx_total)))
                 }p.muted{"按当前网卡计数，排除回环和常见 Docker 虚拟接口。网卡重建或主机重启可能导致计数重置。"}a.more href="/system/network"{(icon("network"))"端口与分时流量"}}
-                section.panel {h2{(if crate::fleet::center(){"面板"}else{"Agent"})}dl{
+                section.panel {h2{(if crate::fleet_demo::center(){"面板"}else{"Agent"})}dl{
                     (pair("版本",env!("CARGO_PKG_VERSION")))(pair("数据来源",if demo{"模拟主机"}else{"本机"}))
-                    (pair("趋势图",if crate::fleet::center(){"近 1 小时 · 保存情况见面板管理"}else{"近 1 小时 · 模拟采样"}))
+                    (pair("趋势图",if crate::fleet_demo::center(){"近 1 小时 · 保存情况见面板管理"}else{"近 1 小时 · 模拟采样"}))
                 }div.buttons.os-actions{
-                    @if crate::fleet::center(){
+                    @if crate::fleet_demo::center(){
                         a.control href="/system/panel"{(icon("monitor"))"面板管理"}
                         a.control href="/system/access"{(icon("lock"))"登录与安全"}
                     }@else{a.control href="/system/checks"{(icon("server"))"Agent 状态"}}

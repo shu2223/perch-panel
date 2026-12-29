@@ -189,7 +189,7 @@ fn info(state: &HostState) -> Markup {
                 }
                 p.muted{"/boot 可能与系统盘共用空间。"}
                 div.buttons.os-actions{
-                    @if crate::fleet::center(){a.control href="/system/panel#autostart"{"面板自启检查"}}
+                    @if crate::fleet_demo::center(){a.control href="/system/panel#autostart"{"面板自启检查"}}
                     @else{a.control href="/system/checks"{"Agent 状态"}}
                     a.control href="/system/storage"{"磁盘分析"}
                     a.control href="/backups"{"备份恢复"}

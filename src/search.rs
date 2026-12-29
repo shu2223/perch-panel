@@ -202,7 +202,7 @@ fn search_start() -> Html {
         div.row.title { h1 { "搜索" } }
         (query_box(""))
         div.suggestions { "常用搜索"
-            @for q in ["网站打不开","内存不够","怎么备份","安装应用",if crate::fleet::center(){"接管检查"}else{"Agent 状态"}] {
+            @for q in ["网站打不开","内存不够","怎么备份","安装应用",if crate::fleet_demo::center(){"接管检查"}else{"Agent 状态"}] {
                 a href=(format!("/search?q={}",crate::ops::encode(q))){(q)}
             }
         }
@@ -232,7 +232,7 @@ fn local_results(host: &Host, terms: &[&str]) -> Vec<Html> {
             } else {
                 ""
             };
-            if !crate::fleet::center() && matches!(url, "/system/panel" | "/system/access") {
+            if !crate::fleet_demo::center() && matches!(url, "/system/panel" | "/system/access") {
                 continue;
             }
             if matches(
@@ -255,7 +255,7 @@ fn local_results(host: &Host, terms: &[&str]) -> Vec<Html> {
             terms,
             &[
                 crate::navigation::module_label("/system/checks"),
-                if crate::fleet::center() {
+                if crate::fleet_demo::center() {
                     "接管检查"
                 } else {
                     "Agent 状态"
@@ -265,12 +265,12 @@ fn local_results(host: &Host, terms: &[&str]) -> Vec<Html> {
         ) {
             results.push(link(
                 "/system/checks",
-                if crate::fleet::center() {
+                if crate::fleet_demo::center() {
                     "接管检查"
                 } else {
                     "Agent 状态"
                 },
-                if crate::fleet::center() {
+                if crate::fleet_demo::center() {
                     "核对本机状态、权限与待配置项"
                 } else {
                     "查看当前主机的模拟连接身份"
