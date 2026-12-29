@@ -8,7 +8,7 @@ pub(super) fn render(app: &App, content: Markup) -> Response {
         false,
         html! {
             div.row.title{h1{"面板管理"}a.control href="/system/panel"{(icon("refresh"))"刷新"}}
-            (crate::ops::tabs("panel"))
+
             (content)
         },
     )

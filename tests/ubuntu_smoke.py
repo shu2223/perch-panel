@@ -71,7 +71,12 @@ def check(port, token_file, docker, version, container_pid=None):
         if version:
             assert version in info
         directory = visit("/search")[0]
-        assert "常用入口" in directory and token not in directory
+        assert token not in directory
+        if "常用搜索" in directory and "常用入口" not in directory:
+            assert "服务器设置" in directory and "接管检查" in directory
+            assert '/system/maintenance' in visit("/search?q=" + urllib.parse.quote("检查更新"))[0]
+        else:
+            assert "常用入口" in directory
         if "运行与排查" in directory:
             assert all(title in directory for title in ("主机与面板", "存储与维护", "网站与应用"))
             assert directory.count('class="item"') == (21 if 'href="/k8s"' in directory else 20)

@@ -25,7 +25,7 @@ fn render(app: &App, content: Markup) -> Response {
         false,
         html! {
             div.row.title{h1{"登录与安全"}a.control href="/system/access"{(icon("refresh"))"刷新"}}
-            (crate::ops::tabs("panel"))
+
             (content)
         },
     )

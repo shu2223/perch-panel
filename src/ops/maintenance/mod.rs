@@ -189,7 +189,8 @@ fn info(state: &HostState) -> Markup {
                 }
                 p.muted{"/boot 可能与系统盘共用空间。"}
                 div.buttons.os-actions{
-                    a.control href="/system/panel#autostart"{"面板自启检查"}
+                    @if crate::fleet::center(){a.control href="/system/panel#autostart"{"面板自启检查"}}
+                    @else{a.control href="/system/checks"{"Agent 状态"}}
                     a.control href="/system/storage"{"磁盘分析"}
                     a.control href="/backups"{"备份恢复"}
                 }
@@ -275,7 +276,7 @@ async fn index(State(app): State<App>, Query(f): Query<Filter>) -> Response {
     };
     layout(app.demo(),"server","系统维护",running.map(|_|5),html!{
         div.row.title{h1{"系统维护"}a.control href="/system"{(icon("back"))"系统信息"}}
-        (tabs(""))
+
         (info(&state))
         section.panel.os-panel.panel-getting{
             div.switches{

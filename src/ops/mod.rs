@@ -115,24 +115,15 @@ pub fn routes() -> Router<App> {
         .merge(network::routes())
 }
 
-pub fn tabs(current: &str) -> Markup {
-    html! {div.subnav.os-tabs aria-label="系统管理"{
-        @for (key,label) in [("","系统信息"),("processes","进程"),("services","服务"),("logs","日志"),("storage","磁盘"),("network","网络")]{
-            a.selected[key==current] href=(if key.is_empty(){"/system".to_owned()}else{format!("/system/{key}")}){(label)}
-        }
-        a href="/files"{"文件"}
-        a.selected[current=="panel"] href="/system/panel"{"面板"}
-    }}
-}
-fn view(app: &App, tab: &str, title: &str, content: Markup) -> Response {
+fn view(app: &App, _tab: &str, title: &str, content: Markup) -> Response {
     page(
         app.demo(),
         "server",
         title,
         false,
         html! {
-            div.row.title{h1{(title)} a.control href="/" {(icon("home"))"主机概览"}}
-            (tabs(tab))
+            div.row.title{h1{(title)}}
+
             (content)
         },
     )

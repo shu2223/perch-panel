@@ -558,6 +558,23 @@ impl Operations {
                 .store(unix_seconds(), std::sync::atomic::Ordering::Release);
         }
     }
+    pub(crate) fn configure_demo_agent(&self) {
+        if let Some(sim) = &self.preview {
+            for (_, unit) in &mut sim.lock().unwrap().units {
+                match unit.unit.as_str() {
+                    "demo-web.service" => {
+                        unit.active = "active".into();
+                        unit.sub = "running".into();
+                    }
+                    "perch-panel.service" => {
+                        unit.unit = "perch-agent.service".into();
+                        unit.description = "Perch Agent".into();
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     pub(crate) fn failed_status(&self) -> Option<bool> {
         if let Some(sim) = &self.preview {
             return Some(sim.lock().unwrap().failures().is_some());

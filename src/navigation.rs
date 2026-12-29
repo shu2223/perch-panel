@@ -4,7 +4,11 @@ use maud::{Html, html};
 tokio::task_local! {static LOCATION: Uri;}
 
 // Page rendering is synchronous. Keep the current location local to this request.
-pub async fn location(mut req: Request, next: Next) -> Response {
+pub async fn location(
+    axum::extract::State(app): axum::extract::State<crate::App>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let uri = req.uri().clone();
     // Only GET navigation carries UI state. Preserve every application parameter
     // byte for byte so that strict query extractors still reject unknown fields.
@@ -26,7 +30,22 @@ pub async fn location(mut req: Request, next: Next) -> Response {
             *req.uri_mut() = clean;
         }
     }
-    LOCATION.scope(uri, next.run(req)).await
+    let name = app.node.reading.read().unwrap().host.hostname.clone();
+    HOSTNAME
+        .scope(
+            name,
+            LOCATION.scope(uri, async move {
+                if !crate::fleet::center()
+                    && ["/system/panel", "/system/access", "/system/checks"]
+                        .iter()
+                        .any(|base| req.uri().path().starts_with(base))
+                {
+                    return crate::fleet::agent_settings(req.method());
+                }
+                next.run(req).await
+            }),
+        )
+        .await
 }
 
 fn field(uri: &Uri, name: &str) -> Option<String> {
@@ -53,47 +72,141 @@ pub fn from_search(url: &str) -> String {
     format!("{path}{sep}via={}{anchor}", crate::ops::encode(&q))
 }
 
+tokio::task_local! {static HOSTNAME: String;}
+
+pub fn hostname() -> String {
+    HOSTNAME.try_with(Clone::clone).unwrap_or_default()
+}
+
+type Entry = (&'static str, &'static str, &'static str);
+const MODULES: &[Entry] = &[
+    ("/", "主机概览", "home"),
+    ("/docker", "应用管理", "box"),
+    ("/sites", "网站管理", "web"),
+    ("/files", "文件管理", "folder"),
+    ("/system/network", "网络管理", "network"),
+    ("/system", "系统管理", "cpu"),
+    ("/backups", "备份与恢复", "disk"),
+    ("/system/checks", "服务器设置", "server"),
+];
+
+pub fn module_label(url: &str) -> &'static str {
+    MODULES
+        .iter()
+        .find(|item| item.0 == url)
+        .map_or("", |item| item.1)
+}
+
+fn path() -> String {
+    LOCATION
+        .try_with(|u| u.path().to_string())
+        .unwrap_or_default()
+}
+
+fn module(path: &str) -> &str {
+    if path.starts_with("/docker/backups") {
+        return "/backups";
+    }
+    if [
+        "/system/checks",
+        "/system/panel",
+        "/system/access",
+        "/notifications",
+    ]
+    .iter()
+    .any(|p| path.starts_with(p))
+    {
+        return "/system/checks";
+    }
+    if path.starts_with("/k8s") || path == "/systems" {
+        return "/docker";
+    }
+    MODULES
+        .iter()
+        .map(|e| e.0)
+        .filter(|p| path == *p || path.strip_prefix(p).is_some_and(|t| t.starts_with('/')))
+        .max_by_key(|p| p.len())
+        .unwrap_or("")
+}
+
 pub fn tree() -> Html {
-    let uri = LOCATION.try_with(Clone::clone).unwrap_or_default();
-    let path = uri.path();
-    let groups = crate::search::groups(None);
-    let current = if path == "/docker" && field(&uri, "tab").as_deref() == Some("compose") {
-        "/docker?tab=compose"
-    } else if path == "/system/availability" {
-        "/system/services"
-    } else if path == "/system/checks" {
-        "/system/checks"
-    } else if path == "/search" {
-        "/search"
-    } else {
-        groups
-            .iter()
-            .flat_map(|g| g.entries.iter())
-            .map(|e| e.0)
-            .filter(|url| {
-                path == *url
-                    || path
-                        .strip_prefix(url)
-                        .is_some_and(|tail| tail.starts_with('/'))
-            })
-            .max_by_key(|url| url.len())
-            .unwrap_or("")
-    };
-    let branch = |url: &str, title: &str| {
-        html! {
-            a href=(url) aria-current=[(current==url).then_some("page")]{
-                span aria-hidden="true"{"└"}(title)
-            }
-        }
-    };
+    let url = path();
+    menu(MODULES, module(&url))
+}
+
+pub fn menu(entries: &[Entry], current: &str) -> Html {
     html! {nav.tree aria-label="管理目录"{
-        @for group in groups{
-            div{
-                h2{(group.title)}
-                @for (url,title,_,_) in group.entries{ (branch(url,title)) }
-                @if group.icon=="server"{ (branch("/system/checks","接管检查")) }
-                @if group.icon=="folder"{ (branch("/search","常用入口")) }
+        @for &(url,title,key) in entries {
+            a href=(url) aria-current=[(url==current).then_some("page")]{
+                (crate::ui::icon(key)) (title)
             }
         }
     }}
+}
+
+pub fn secondary() -> Html {
+    let url = path();
+    let links: &[(&str, &str)] = match module(&url) {
+        "/system/checks" if !crate::fleet::center() => &[
+            ("/system/checks", "Agent 状态"),
+            ("/notifications", "消息通知"),
+        ],
+        "/system/checks" => &[
+            ("/system/checks", "接管检查"),
+            ("/system/panel", "面板管理"),
+            ("/system/access", "登录与安全"),
+            ("/notifications", "消息通知"),
+        ],
+        "/backups" => &[("/backups", "文件备份"), ("/docker/backups", "应用卷备份")],
+        "/docker" => &[
+            ("/docker", "Docker 资源"),
+            ("/docker/new", "应用商店"),
+            ("/systems", "资源明细"),
+            ("/docker/jobs", "任务记录"),
+            ("/k8s", "K8s 工作室"),
+        ],
+        "/system" => &[
+            ("/system", "系统信息"),
+            ("/system/processes", "进程"),
+            ("/system/services", "服务"),
+            ("/system/logs", "日志"),
+            ("/system/storage", "磁盘"),
+            ("/system/maintenance", "维护"),
+        ],
+        _ => return html! {},
+    };
+    let selected = if !crate::fleet::center()
+        && module(&url) == "/system/checks"
+        && !url.starts_with("/notifications")
+    {
+        "/system/checks"
+    } else if url.starts_with("/system/availability") {
+        "/system/services"
+    } else {
+        links
+            .iter()
+            .map(|l| l.0)
+            .filter(|p| url.starts_with(p))
+            .max_by_key(|p| p.len())
+            .unwrap_or("")
+    };
+    html! {nav.module-tabs aria-label="模块功能" {
+        @for &(p,label) in links{
+            a href=(p) aria-current=[(p==selected).then_some("page")]{(label)}
+        }
+    }}
+}
+
+pub fn risk_note() -> Html {
+    let path = path();
+    if crate::fleet::center()
+        && (path.starts_with("/system/panel")
+            || path.starts_with("/system/maintenance")
+            || path.starts_with("/system/access/key")
+            || path.contains("perch-panel.service"))
+    {
+        html! {div.warn.center-risk{(crate::ui::icon("alert"))span{"当前主机承载管理中心。重启主机、切换面板版本或更换密钥可能中断管理访问。请先确认可从服务商控制台恢复访问。"}}}
+    } else {
+        html! {}
+    }
 }

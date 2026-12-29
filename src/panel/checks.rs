@@ -691,7 +691,7 @@ pub(super) async fn index(State(app): State<App>) -> Response {
                     h1{"接管检查"}
                     a.control href=(PATH){(icon("refresh"))"重新检查"}
                 }
-                (crate::ops::tabs("panel"))
+
                 (content)
             },
         ),

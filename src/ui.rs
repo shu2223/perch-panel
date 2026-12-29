@@ -72,7 +72,7 @@ fn doc(title: &str, refresh: Option<u8>, body: Markup) -> Html<String> {
                     @if let Some(seconds)=refresh {meta http-equiv="refresh" content=(seconds);}
                     title {(title)" · Perch"}
                     link rel="icon" href="data:,";
-                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION"),"-p0"));
+                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION"),"-nav2"));
                 }
                 body {(body)}
             }
@@ -91,47 +91,95 @@ pub(crate) fn layout(
     refresh: Option<u8>,
     content: Markup,
 ) -> Html<String> {
+    let query = crate::navigation::term();
+    let content = crate::fleet::scoped(html! {
+        @if section!="search" && let Some(q)=&query{
+            a.return-link href=(format!("/search?q={}",crate::ops::encode(q))){"← 返回搜索结果"}
+        }
+        (crate::navigation::secondary())
+        (crate::navigation::risk_note())
+        (content)
+    });
+    shell(
+        demo,
+        section,
+        title,
+        refresh,
+        crate::fleet::scoped(crate::navigation::tree()),
+        content,
+    )
+}
+
+pub(crate) fn fleet_page(title: &str, tree: Markup, content: Markup) -> Html<String> {
+    shell(true, "fleet", title, None, tree, content)
+}
+
+fn shell(
+    demo: bool,
+    section: &str,
+    title: &str,
+    refresh: Option<u8>,
+    tree: Markup,
+    content: Markup,
+) -> Html<String> {
     let theme = if light() {
         "切换深色"
     } else {
         "切换浅色"
     };
-    let tree = crate::navigation::tree();
     let query = crate::navigation::term();
+    let target = crate::fleet::target();
+    let global = section == "fleet";
+    let many = global || target.is_some();
+    let host = crate::navigation::hostname();
+    let identity = html! {span.host-name{(&host)}@if crate::fleet::center(){span.role-tag{"管理中心"}}@else{span.agent-role{"Agent"}}};
     doc(
         title,
         refresh,
         html! {
             a.skip href="#workspace"{"跳至正文"}
             header.mast{
-                (brand())
+                a.brand href=(if many{"/fleet"}else{"/"}) aria-label="Perch 首页"{"Perch"}
                 button.open-tree popovertarget="panel-tree"{"目录"}
-                @if section!="search" {
-                    form.global-search action="/search" method="get" role="search"{
-                        input name="q" type="search" value=(query.as_deref().unwrap_or("")) placeholder="搜索功能、进程或「网站打不开」" aria-label="搜索功能、指标、进程或容器" maxlength="64";
-                        button{"搜索"}
+                @if !global{
+                    @if target.is_some(){
+                        button.host-identity popovertarget="host-picker" title="切换服务器"{(identity)(icon("chevron"))}
+                        (crate::fleet::switcher())
+                    }@else{div.host-identity{(identity)}}
+                }
+                @if global && title!="服务器" {
+                    form.global-search action="/fleet/servers" method="get" role="search"{
+                        input type="search" name="q" placeholder="搜索服务器、地区或连接状态" aria-label="查找服务器" maxlength="64";
+                        button aria-label="搜索"{(icon("search"))}
+                    }
+                }@else if section!="search" && !global{
+                    form.global-search action=(crate::fleet::local("/search")) method="get" role="search"{
+                        input name="q" type="search" value=(query.as_deref().unwrap_or("")) placeholder="搜索功能、进程或容器" aria-label="搜索功能、指标、进程或容器" maxlength="64";
+                        button aria-label="搜索"{(icon("search"))}
                     }
                 }
                 div.mast-actions{
-                    @if demo {span.preview-label title="仅使用模拟数据，不连接真实主机、Docker 或 Kubernetes"{"演示模式"}}
-                    a.directory-link href="/search"{"常用入口"}
-                    form method="post" action="/theme"{button title=(theme){(theme)}}
+                    @if demo{
+                        span.preview-label title="演示模式 · 不连接真实主机、Docker 或 Kubernetes"{"模拟数据"}
+                        form method="post" action=(if many{"/scenario/single"}else{"/scenario/multi"}){
+                            button.scenario{(if many{"切到单机演示"}else{"切到多机演示"}) (icon("right"))}
+                        }
+                    }
+                    form method="post" action="/theme"{button title=(theme) aria-label=(theme){(icon(if light(){"moon"}else{"sun"}))}}
                     @if !demo {form method="post" action="/logout"{button{"退出登录"}}}
-                    @if section!="k8s" {a.primary href="/docker/new" title="使用 Docker 部署应用"{"部署应用"}}
                 }
             }
+            @let nav=html!{
+                @if target.is_some(){a.fleet-back href="/fleet"{(icon("back"))"群集概览"}}
+                (tree)
+            };
             div id="panel-tree" popover="auto" aria-label="管理目录"{
-                div.row{h2{"目录"}button popovertarget="panel-tree" popovertargetaction="hide" autofocus{"[ 关闭 ]"}}
-                (&tree)
+                div.row{h2{"目录"}button popovertarget="panel-tree" popovertargetaction="hide" autofocus{"关闭"}}
+                (&nav)
             }
             div.workspace{
-                aside.rail{(tree)}
-                main id="workspace" tabindex="-1"{
-                    @if section!="search" && let Some(q)=query{
-                        a.return-link href=(format!("/search?q={}",crate::ops::encode(&q))){"← 返回搜索结果"}
-                    }
-                    (content)
-                }
+                aside.rail{(nav)}
+                main id="workspace" tabindex="-1"{(content)}
             }
         },
     )
@@ -495,7 +543,7 @@ pub fn dashboard(
         html! {
             section.panel.host{
                 div.host-info{
-                    span.machine{(&h.hostname)} h1{"主机概览" @if opt.paused(){span.frozen{"已暂停 · "(&now)}}}
+                    h1{"主机概览" @if opt.paused(){span.frozen{"已暂停 · "(&now)}}}
                     div.details{
                         (status(view,limits))
                         (container_status(data,current))
@@ -563,12 +611,12 @@ pub fn systems(
     page(
         demo,
         "systems",
-        "主机列表",
+        "资源明细",
         false,
         html! {
             section.panel.fleet {
                 div.row{
-                    div{h1{"所有主机"}p.muted{"选择主机查看资源趋势和容器用量。"}}
+                    div{h1{"资源明细"}p.muted{"当前主机与运行中容器的最近采样。"}}
                     a.control href="/systems"{(icon("refresh")) "刷新"}
                 }
                 div.fleet-table{
@@ -643,7 +691,7 @@ pub fn system(view: &Reading, demo: bool) -> Html<String> {
         false,
         html! {
             div.row.title{h1{"系统信息"}a.control href="/system"{(icon("refresh")) "刷新"}}
-            (crate::ops::tabs(""))
+
             div.columns {
                 section.panel{h2{"主机"}dl{
                     (pair("名称",&h.hostname))(pair("操作系统",&h.os))(pair("内核",&h.kernel))
@@ -659,12 +707,14 @@ pub fn system(view: &Reading, demo: bool) -> Html<String> {
                 section.panel {h2{"累计网络流量"}dl{
                     (pair("已接收",total(h.rx_total)))(pair("已发送",total(h.tx_total)))
                 }p.muted{"按当前网卡计数，排除回环和常见 Docker 虚拟接口。网卡重建或主机重启可能导致计数重置。"}a.more href="/system/network"{(icon("network"))"端口与分时流量"}}
-                section.panel {h2{"面板"}dl{
+                section.panel {h2{(if crate::fleet::center(){"面板"}else{"Agent"})}dl{
                     (pair("版本",env!("CARGO_PKG_VERSION")))(pair("数据来源",if demo{"模拟主机"}else{"本机"}))
-                    (pair("趋势图","近 1 小时 · 保存情况见面板管理"))
+                    (pair("趋势图",if crate::fleet::center(){"近 1 小时 · 保存情况见面板管理"}else{"近 1 小时 · 模拟采样"}))
                 }div.buttons.os-actions{
-                    a.control href="/system/panel"{(icon("monitor"))"面板管理"}
-                    a.control href="/system/access"{(icon("lock"))"登录与安全"}
+                    @if crate::fleet::center(){
+                        a.control href="/system/panel"{(icon("monitor"))"面板管理"}
+                        a.control href="/system/access"{(icon("lock"))"登录与安全"}
+                    }@else{a.control href="/system/checks"{(icon("server"))"Agent 状态"}}
                     a.control href="/backups"{(icon("disk"))"备份恢复"}
                     a.control href="/notifications"{(icon("alert"))"消息通知"}
                 }}

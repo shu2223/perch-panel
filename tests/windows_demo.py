@@ -146,6 +146,11 @@ def check(folder):
                                 ("/docker", "Docker"), ("/backups", "工作目录备份")]:
                 status, body = visit(port, path)
                 assert status == 200 and label in body, path
+        if "多机演示" in visit(first, "/")[1]:
+            assert "群集概览" in visit(first, "/fleet")[1]
+            assert "Agent 离线" in visit(first, "/fleet/offline")[1]
+            assert 'href="/nodes/jp/docker"' in visit(first, "/nodes/jp/")[1]
+            assert visit(first, "/scenario/multi", "POST", Origin="null")[0] == 403
         if 'href="/system/checks"' in visit(first, "/search")[1]:
             status, checks = visit(first, "/system/checks")
             assert status == 200 and checks.count('class="check-label ') == 14

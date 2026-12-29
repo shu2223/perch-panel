@@ -116,6 +116,19 @@ impl Job {
     }
 }
 impl Jobs {
+    pub(crate) fn fleet_rows(&self, prefix: &str) -> Markup {
+        let tasks = self.0.lock().unwrap();
+        html! {
+            @if tasks.is_empty(){p.muted{"还没有模拟部署任务。"}}
+            @for job in tasks.iter().take(3){
+                @let data=job.state.lock().unwrap();
+                a.item href=(format!("{prefix}{}",job.href())){
+                    b{(job.label)" "(&job.name)}
+                    span{(match &data.outcome{Some((_,Ok(_)))=>"已完成",Some((_,Err(_)))=>"需要检查",None=>"进行中"})}
+                }
+            }
+        }
+    }
     pub fn busy(&self) -> bool {
         self.0.lock().unwrap().front().is_some_and(|j| j.active())
     }

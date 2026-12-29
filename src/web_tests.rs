@@ -324,12 +324,12 @@ async fn directory_and_search_survive_missing_docker_and_stale_samples() {
         .next()
         .unwrap();
     let directory = body(send(&app, "/search?q=%20", None, ORIGIN, cookie).await).await;
-    for title in ["主机与面板", "运行与排查", "网站与应用", "存储与维护"] {
-        assert!(directory.contains(title));
-    }
-    assert!(directory.contains("常用入口") && !directory.contains("未搜索容器"));
+    assert!(directory.contains("常用搜索") && !directory.contains("未搜索容器"));
+    assert!(!directory.contains("常用入口") && !directory.contains("└"));
+    assert!(directory.contains("服务器设置") && directory.contains("管理中心"));
+    assert!(!directory.contains("多机演示"));
     assert_eq!(directory.matches("role=\"search\"").count(), 1);
-    assert_eq!(directory.matches("class=\"item\"").count(), 21);
+    assert_eq!(directory.matches("class=\"item\"").count(), 0);
     let search = "/search?q=3155";
     let found = body(send(&app, search, None, ORIGIN, cookie).await).await;
     assert!(found.contains("/system/processes/3155") && found.contains("demo-worker"));
@@ -1363,7 +1363,7 @@ async fn autostart_is_a_read_only_check_linked_from_maintenance_and_onboarding()
     assert!(
         get("/search?q=linger")
             .await
-            .contains("href=\"/system/panel\"")
+            .contains("href=\"/system/panel?via=linger\"")
     );
 }
 
@@ -2800,4 +2800,136 @@ async fn panel_navigation_preserves_search_and_service_context() {
     assert!(special.contains("/search?q=web%26%23%22"));
     let unknown = get("/search?q=unknownZZ999").await;
     assert!(unknown.contains("没有匹配") && unknown.contains("常用搜索"));
+}
+
+#[tokio::test]
+async fn fleet_demo_has_scoped_hosts_and_an_offline_recovery_path() {
+    let app = panel(true);
+    let get = async |url: &str| body(send(&app, url, None, ORIGIN, "").await).await;
+    let home = get("/").await;
+    assert!(home.contains("主机概览") && home.contains("多机演示"));
+    let switch = send(&app, "/scenario/multi", Some(""), ORIGIN, "").await;
+    assert_eq!(switch.status(), StatusCode::SEE_OTHER);
+    let cookie = switch.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let landing = send(&app, "/", None, ORIGIN, cookie).await;
+    assert_eq!(landing.headers()[header::LOCATION], "/fleet");
+    let fleet = get("/fleet").await;
+    for text in [
+        "群集概览",
+        "管理中心",
+        "ubuntu-sg-01",
+        "ubuntu-jp-01",
+        "离线",
+        "模拟数据",
+    ] {
+        assert!(fleet.contains(text), "{text}");
+    }
+    let jp = get("/nodes/jp/").await;
+    assert!(jp.contains("ubuntu-jp-01") && jp.contains("href=\"/nodes/jp/docker\""));
+    assert!(jp.contains("action=\"/nodes/jp/search\"") && !jp.contains("href=\"/docker\""));
+    let detail = get("/nodes/jp/system/services").await;
+    assert!(detail.contains("/nodes/jp/system/services/system/demo-web.service"));
+    assert!(get("/fleet/offline").await.contains("重新检查"));
+    assert_eq!(
+        send(&app, "/nodes/de/docker", None, ORIGIN, "")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let prod = panel(false);
+    let signed = send(&prod, "/login", Some(&format!("token={TOKEN}")), ORIGIN, "").await;
+    let cookie = signed.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    for url in ["/fleet", "/nodes/jp/"] {
+        assert_eq!(
+            send(&prod, url, None, ORIGIN, cookie).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
+async fn demo_writes_stay_on_the_selected_server_across_tabs() {
+    let app = panel(true);
+    let url = "/nodes/jp/docker/new/nginx";
+    let form = "name=tokyo-only&port=8080&confirm=yes";
+    assert_eq!(
+        send(&app, url, Some(form), "null", "").await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = send(&app, url, Some(form), ORIGIN, "").await;
+    let job = response.headers()[header::LOCATION].to_str().unwrap();
+    assert!(job.starts_with("/nodes/jp/docker/jobs/"));
+    tokio::task::yield_now().await;
+    let get = async |path: &str| body(send(&app, path, None, ORIGIN, "").await).await;
+    assert!(get(job).await.contains("模拟部署完成"));
+    assert!(get("/fleet/jobs").await.contains(job));
+    assert!(get("/nodes/jp/docker").await.contains("tokyo-only"));
+    for path in ["/docker", "/nodes/sg/docker", "/nodes/us/docker"] {
+        assert!(!get(path).await.contains("tokyo-only"));
+    }
+    assert!(
+        get("/nodes/sg/system/panel")
+            .await
+            .contains("当前主机承载管理中心")
+    );
+    assert!(
+        !get("/nodes/jp/system/panel")
+            .await
+            .contains("当前主机承载管理中心")
+    );
+    assert!(get("/nodes/jp/system/checks").await.contains("Agent 状态"));
+    assert_eq!(
+        send(&app, "/nodes/us/system/panel", Some(""), ORIGIN, "")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert!(get("/fleet/offline?check=1").await.contains("复查结果"));
+}
+
+#[tokio::test]
+async fn module_names_and_agent_settings_are_searchable_in_context() {
+    let app = panel(true);
+    let get = async |path: &str| body(send(&app, path, None, ORIGIN, "").await).await;
+    for (label, url) in [
+        ("应用管理", "/docker"),
+        ("网络管理", "/system/network"),
+        ("备份与恢复", "/backups"),
+        ("服务器设置", "/system/checks"),
+        ("Docker 资源", "/docker"),
+        ("文件备份", "/backups"),
+    ] {
+        let q = crate::ops::encode(label);
+        assert!(
+            get(&format!("/search?q={q}"))
+                .await
+                .contains(&format!("href=\"{url}?via={q}\"")),
+            "{label}"
+        );
+    }
+    let q = crate::ops::encode("Agent 状态");
+    assert!(
+        get(&format!("/nodes/us/search?q={q}"))
+            .await
+            .contains("/nodes/us/system/checks?via=")
+    );
+    assert!(!get("/search?q=agent").await.contains("/system/checks?via="));
+    let services = get("/nodes/jp/system/services?scope=user").await;
+    assert!(services.contains("perch-agent.service") && !services.contains("perch-panel.service"));
+    for path in ["/nodes/jp/system", "/nodes/jp/system/maintenance"] {
+        let body = get(path).await;
+        assert!(
+            !body.contains("/nodes/jp/system/panel") && !body.contains("/nodes/jp/system/access")
+        );
+    }
 }

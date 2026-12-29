@@ -8,6 +8,7 @@ mod docker;
 mod document;
 mod engine;
 mod files;
+mod fleet;
 mod history;
 mod host;
 mod jobs;
@@ -83,6 +84,7 @@ impl Node {
         ops: Arc<ops::Operations>,
         files: files::Files,
         sites: sites::Sites,
+        machine: Option<fleet::Machine>,
     ) -> Self {
         ops.start();
         let records = panel::records::Records::new(demo);
@@ -95,6 +97,9 @@ impl Node {
             Some(m) => m.sample(),
             None => {
                 let mut host = preview.preview_host(tick);
+                if let Some(m) = machine {
+                    m.sample(&mut host);
+                }
                 if let Some(sim) = &fixtures {
                     sim.lock().unwrap().filter_processes(&mut host);
                 }
@@ -179,7 +184,15 @@ struct Options {
     cols: Option<u8>,
     filter: Option<String>,
 }
-async fn home(State(app): State<App>, Query(options): Query<Options>) -> Response {
+async fn home(
+    State(app): State<App>,
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
+    Query(options): Query<Options>,
+) -> Response {
+    if app.demo() && uri.query().is_none() && fleet::multi(&headers, app.port) {
+        return Redirect::to("/fleet").into_response();
+    }
     if options.term().chars().count() > 64 {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -227,6 +240,14 @@ fn asset(kind: &'static str, data: impl IntoResponse) -> impl IntoResponse {
     )
 }
 fn router(app: App) -> Router {
+    let root = host_router(app.clone());
+    if app.demo() {
+        fleet::routes(root, app)
+    } else {
+        root
+    }
+}
+fn host_router(app: App) -> Router {
     Router::new()
         .route(
             "/",
@@ -275,7 +296,10 @@ fn router(app: App) -> Router {
         .merge(panel::routes())
         .merge(auth::routes())
         .layer(DefaultBodyLimit::max(4096))
-        .layer(middleware::from_fn(navigation::location))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            navigation::location,
+        ))
         .layer(middleware::from_fn_with_state(app.clone(), auth::protect))
         .with_state(app)
 }
@@ -369,7 +393,7 @@ async fn main() -> Result<(), String> {
     }
     let app = App {
         gate,
-        node: Arc::new(Node::start(demo, ops, files, sites)),
+        node: Arc::new(Node::start(demo, ops, files, sites, None)),
         studio: Arc::new(k8s::Studio::new(demo)),
         port,
     };

@@ -398,7 +398,7 @@ pub(super) async fn detail(
     let stale = live && unix_seconds().saturating_sub(latest.unwrap_or(track.epoch)) > 10;
     layout(app.demo(),"server","进程趋势",(live&&!paused).then_some(10),html! {
         div.row.title{h1{"进程趋势"}a.control href=(ROOT){"全部记录"}}
-        (tabs("processes"))
+
         section.panel.os-panel{
             div.row.os-head{
                 h2{(&track.subject.name)" · PID "(pid)}

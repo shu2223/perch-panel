@@ -230,16 +230,15 @@ async fn index(State(app): State<App>, Query(view): Query<View>) -> Response {
     let result = catalog_snapshot(&app).await;
     render(
         &app,
-        "Docker 部署",
+        "Docker 资源",
         html! {
             div.row.title{
-                h1{"Docker 部署"}
+                h1{"Docker 资源"}
                 div.buttons{
                     @if result.is_ok(){a.control href="/docker/resources"{(icon("box"))"资源引用"}}
                     a.control href="/docker/backups"{(icon("disk"))"卷备份"}
-                    a.control href="/docker/jobs"{(icon("clock"))"任务记录"}
                     a.control href="/docker"{(icon("refresh"))"刷新"}
-                    @if result.is_ok(){a.primary href="/docker/new"{(icon("plus"))"部署应用"}}
+
                 }
             }
             (app.node.jobs.summary())

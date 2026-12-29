@@ -47,7 +47,6 @@ fn link(url: &str, title: &str, detail: &str) -> Html {
 pub(crate) type Shortcut<'a> = (&'static str, &'a str, &'a str, &'static str);
 
 pub(crate) struct Group<'a> {
-    pub(crate) icon: &'static str,
     pub(crate) title: &'static str,
     pub(crate) entries: Vec<Shortcut<'a>>,
 }
@@ -55,7 +54,6 @@ pub(crate) struct Group<'a> {
 pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
     [
         Group {
-            icon: "server",
             title: "主机与面板",
             entries: vec![
                 (
@@ -66,7 +64,7 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
                 ),
                 (
                     "/systems",
-                    "主机列表",
+                    "资源明细",
                     "主机与容器的实时用量",
                     "servers systems 服务器",
                 ),
@@ -86,7 +84,6 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
             ],
         },
         Group {
-            icon: "network",
             title: "运行与排查",
             entries: vec![
                 (
@@ -122,7 +119,6 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
             ],
         },
         Group {
-            icon: "box",
             title: "网站与应用",
             entries: vec![
                 (
@@ -141,7 +137,7 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
                     "/docker",
                     "Docker 容器",
                     "应用、镜像、数据卷与网络",
-                    "服务 容器管理 日志 资源引用 无引用 未引用 未使用镜像",
+                    "Docker 资源 服务 容器管理 日志 资源引用 无引用 未引用 未使用镜像",
                 ),
                 (
                     "/k8s",
@@ -164,7 +160,6 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
             ],
         },
         Group {
-            icon: "folder",
             title: "存储与维护",
             entries: vec![
                 (
@@ -177,7 +172,7 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
                     "/backups",
                     "备份恢复",
                     "导入副本、恢复与定时计划",
-                    "定时恢复 ZIP 备份库 校验 SHA-256 误删",
+                    "文件备份 定时恢复 ZIP 备份库 校验 SHA-256 误删",
                 ),
                 (
                     "/docker/backups",
@@ -202,26 +197,16 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
     ]
 }
 
-fn directory(app: &App) -> Html {
-    let service = app.node.ops.health();
-    let reading = app.node.reading.read().unwrap();
-    let groups = groups(Some(&reading.host));
+fn search_start() -> Html {
     html! {
-        div.row.title { h1 { "常用入口" } a.control href="/system/checks" { (icon("server")) "接管检查" } }
+        div.row.title { h1 { "搜索" } }
         (query_box(""))
-        div.group-jumps aria-label="跳至分类" {
-            @for group in &groups { a href=(format!("#group-{}",group.icon)) { (group.title) } }
-        }
-        (service)
-        (crate::ops::http_reminder(app))
-        div.directory {
-            @for group in &groups {
-                section.panel.catalog id=(format!("group-{}",group.icon)){
-                    h2 { (icon(group.icon)) (group.title) }
-                    @for (url,title,detail,_) in &group.entries { (link(url,title,detail)) }
-                }
+        div.suggestions { "常用搜索"
+            @for q in ["网站打不开","内存不够","怎么备份","安装应用",if crate::fleet::center(){"接管检查"}else{"Agent 状态"}] {
+                a href=(format!("/search?q={}",crate::ops::encode(q))){(q)}
             }
         }
+        p.muted{"可以输入功能、指标、进程名、PID、容器名或故障现象。"}
     }
 }
 
@@ -247,7 +232,20 @@ fn local_results(host: &Host, terms: &[&str]) -> Vec<Html> {
             } else {
                 ""
             };
-            if matches(terms, &[title, detail, keywords, extra, group.title]) {
+            if !crate::fleet::center() && matches!(url, "/system/panel" | "/system/access") {
+                continue;
+            }
+            if matches(
+                terms,
+                &[
+                    title,
+                    detail,
+                    keywords,
+                    extra,
+                    group.title,
+                    crate::navigation::module_label(url),
+                ],
+            ) {
                 results.push(link(url, title, detail));
             }
         }
@@ -256,14 +254,27 @@ fn local_results(host: &Host, terms: &[&str]) -> Vec<Html> {
         if matches(
             terms,
             &[
-                "接管检查",
+                crate::navigation::module_label("/system/checks"),
+                if crate::fleet::center() {
+                    "接管检查"
+                } else {
+                    "Agent 状态"
+                },
                 "首次使用 初始化 状态 检查 配置 主机体检 VPS 缺少权限",
             ],
         ) {
             results.push(link(
                 "/system/checks",
-                "接管检查",
-                "核对本机状态、权限与待配置项",
+                if crate::fleet::center() {
+                    "接管检查"
+                } else {
+                    "Agent 状态"
+                },
+                if crate::fleet::center() {
+                    "核对本机状态、权限与待配置项"
+                } else {
+                    "查看当前主机的模拟连接身份"
+                },
             ));
         }
         if matches(
@@ -323,11 +334,11 @@ pub async fn search(State(app): State<App>, Query(query): Query<SearchQuery>) ->
     let q = query.q.trim();
     if q.chars().count() > 64 {
         return page(app.demo(), "search", "搜索", false, html! {
-            section.panel { h2 { "搜索内容过长" } p.muted { "请将关键词缩短至 64 个字符以内。" } a.control href="/search" { "常用入口" } }
+            section.panel { h2 { "搜索内容过长" } p.muted { "请将关键词缩短至 64 个字符以内。" } a.control href="/search" { "重新搜索" } }
         }).into_response();
     }
     if q.is_empty() {
-        return page(app.demo(), "search", "常用入口", false, directory(&app)).into_response();
+        return page(app.demo(), "search", "搜索", false, search_start()).into_response();
     }
     let normalized = q.to_lowercase();
     let intent = [
@@ -402,7 +413,7 @@ pub async fn search(State(app): State<App>, Query(query): Query<SearchQuery>) ->
         html! {
             div.row.title {
                 h1 { "搜索结果" }
-                a.control href="/search" { (icon("home")) "常用入口" }
+
             }
             (query_box(q))
             @if results.is_empty(){
