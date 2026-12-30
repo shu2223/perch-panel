@@ -26,7 +26,7 @@ for arch in targets:
         with tarfile.open(path) as tar:
             assert all(m.isfile() and m.name.startswith(prefix + "/") and ".." not in m.name
                        for m in tar)
-            for name in ("fleet-install.py", "fleetctl.py", "perch-panel", "LICENSE",
+            for name in ("快速安装.md", "fleet-install.py", "fleetctl.py", "perch-panel", "LICENSE",
                          "使用说明.md", "运行与交接.md", "THIRD-PARTY-NOTICES.txt"):
                 entry = tar.getmember(prefix + "/" + name)
                 assert entry.size > 0

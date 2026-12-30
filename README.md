@@ -1,119 +1,108 @@
+<div align="center">
+
+<img src="src/mark.svg" alt="" width="64">
+
 # Perch
 
-**源码公开，禁止商业用途。** 本项目采用 [PolyForm Noncommercial 1.0.0](LICENSE) 许可。
+**用一个网页面板管理一台或多台 Ubuntu 服务器。**
 
-Perch 是一个面向单台 Linux 服务器的轻量网页面板，优先支持 Ubuntu VPS。先看主机是否正常，再按需部署应用。本机 Docker 和 [K8s 工作室](deploy/Kubernetes.md) 可分别启用。不配置这两项也能使用主机监控。
+查看负载、排查服务故障、部署容器应用、备份文件。第一台 VPS 就能运行，无需安装 Docker。
 
-[在 Windows 上试用](deploy/Windows演示.md) · [Ubuntu 安装说明](deploy/使用说明.md) · [日常任务入口](deploy/使用说明.md#从日常任务找入口) · [15 项管理需求的当前状态](docs/长期目标.md)
+[![GitHub Release](https://img.shields.io/github/v/release/shu2223/perch-panel?label=Release&color=237c62)](https://github.com/shu2223/perch-panel/releases/latest)
+[![Ubuntu](https://img.shields.io/badge/Ubuntu-AMD64%20%7C%20ARM64-e95420)](#快速安装)
+[![Rust](https://img.shields.io/badge/Rust-1.95%2B-454545)](Cargo.toml)
+[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-5468a0)](LICENSE)
 
-![Perch 多机演示的群集概览](docs/fleet-preview/fleet-light.png)
+[快速安装](#快速安装) · [Windows 演示版](https://github.com/shu2223/perch-panel/releases/download/v0.21.0/perch-0.21.0-windows-x86_64.zip) · [接入更多服务器](#接入更多服务器) · [使用文档](#使用文档)
 
-| 按任务查看 | 界面与文档 |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/fleet-preview/fleet-dark.png">
+  <img src="docs/fleet-preview/fleet-light.png" alt="Perch 群集概览，显示四台演示主机的连接、CPU、内存、系统盘和待处理问题" width="100%">
+</picture>
+
+<sub>群集概览 · 模拟数据　|　<a href="docs/fleet-preview/center-light.png">单机概览</a>　|　<a href="docs/fleet-preview/agent-light.png">受管主机</a>　|　<a href="docs/fleet-preview/fleet-mobile.png">手机界面</a></sub>
+
+</div>
+
+## 快速安装
+
+在 **Ubuntu 24.04 LTS** 的 AMD64 或 ARM64 服务器上，用普通用户通过 SSH 登录。需要 Bash、curl、Python 3 和 systemd 用户会话。无需编译 Rust。
+
+**1. 在服务器上安装管理中心**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shu2223/perch-panel/v0.21.0/install.sh | bash
+```
+
+向导下载并校验对应版本的安装包。只管理本机时，接入地址和权限均可按回车采用默认值。计划多机直连时，请填其他主机可达的本机私网或 VPN 地址。核对配置后输入 `INSTALL`。
+
+> [!IMPORTANT]
+> 管理网页只监听服务器的 `127.0.0.1:8787`。安装器不会开放防火墙、授予 sudo 或启用 Docker 权限。已有安装会停止并保留配置。可先[查看脚本](install.sh)，或使用[离线安装、升级和卸载指南](deploy/快速安装.md)。
+
+**2. 在自己的电脑上新开终端，建立访问通道**
+
+将 `USER@HOST` 换成刚才登录服务器用的用户名和地址，保持窗口打开。
+
+```bash
+ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 USER@HOST
+```
+
+**3. 打开 [http://127.0.0.1:8787](http://127.0.0.1:8787)**
+
+在服务器的私密终端执行下面的命令，复制密钥登录。请勿把密钥贴到聊天、截图或 Issue 中。
+
+```bash
+cat ~/.local/share/perch-fleet/login
+```
+
+登录后先看「主机概览」，再到「服务器设置 → 接管检查」核对可用功能。若安装器提示用户常驻未开启，请[检查退出 SSH 后服务是否继续运行](deploy/快速安装.md#断开-ssh-后仍可运行)。
+
+## 你可以用 Perch 做什么
+
+| 你遇到的情况 | 从哪里开始 |
 | --- | --- |
-| 接管主机 | [分层导航](docs/分层导航.md) · [接管检查](docs/checks-v3.png) · [面板自启](docs/autostart-v3.png) · [主机和容器列表](docs/systems-v3.png) |
-| 排查故障 | [服务检查](docs/http-v3.png) · [进程趋势](docs/process-trends-v3.png) · [从进程查容器](docs/process-owner-v3.png) · [容器进程](docs/container-processes-v3.png) · [证书提醒](docs/certificates-v3.png) |
-| 管理应用 | [部署设置](docs/deploy-v3.png) · [Compose 对照](docs/compose-preview-v3.png) · [资源引用](docs/resources-v3.png) · [迁移应用卷](docs/import-v3.png) |
-| 手机预览 | [主机首页](docs/phone-v3.png) · [接管检查](docs/checks-mobile-v3.png) · [部署应用](docs/deploy-mobile-v3.png) · [核对配置](docs/compose-mobile-v3.png) |
-| 核对进度 | [长期目标及当前状态](docs/长期目标.md) · [验证记录](docs/验证记录.md) · [浏览器验收清单](docs/验收清单.md) · [与 Portainer 的功能对齐](docs/功能对齐.md) |
+| 服务器突然变慢 | 看 CPU、内存、磁盘和网络趋势，按 PID 追到进程、所属服务或容器，再打开日志。 |
+| 网站访问失败 | 检查监听端口、服务状态和证书。对已授权的服务执行重启，再复查 HTTP 响应。 |
+| 想部署一个应用 | 可选接入 Docker，预览应用的端口、卷和资源限制，查看部署结果与回退条件。 |
+| 要改配置或恢复文件 | 对比文件历史，设置定时备份，先将副本恢复到新目录核对。 |
+| 要同时管理多台机器 | 按分组查找主机，核对在线状态与权限，分批操作，逐台查看回执。 |
+| 已有 Kubernetes 集群 | 在独立的 [K8s 工作室](deploy/Kubernetes.md) 查看工作负载、节点、日志和用量，按 RBAC 权限管理资源。 |
 
-单机默认打开主机概览。选择左侧模块，再从正文顶部选择功能。手机点「目录」，也可以搜索功能、指标、进程名、PID 和容器。详见[日常任务](deploy/使用说明.md#从日常任务找入口)。
+[完整功能表与使用边界](docs/功能与开发.md) · [截图与导航](docs/分层导航.md) · [验证范围](docs/fleet/整合使用与验收.md)
 
-Windows 演示可在顶部切换到多机场景，体验群集概览、按主机切换、离线与跨主机任务记录。真实运行默认管理本机。需要接入其他服务器时，请使用[管理中心与 Agent](docs/fleet/整合使用与验收.md)，通过单次邀请、核对公钥和逐机授权建立连接。参见[分层导航](docs/分层导航.md)和[架构决策](docs/adr/0001-center-and-agent.md)。上方表格中的历史截图保留原版样式。
+## 接入更多服务器
 
-## 现在可以做什么
+第一台服务器同时运行管理中心并管理本机。其他服务器安装 Agent，主动连接中心。只有一台时首页显示主机概览，接入第二台后首页显示群集概览。
 
-| 页面 | 0.20.0 |
+```mermaid
+flowchart LR
+    Browser["个人电脑 · 浏览器"] -->|SSH 转发或独立 HTTPS 入口| Center["第一台 VPS · 管理中心和本机管理"]
+    A["第二台 VPS · Agent"] -->|主动连接| Center
+    B["第三台 VPS · Agent"] -->|主动连接| Center
+    Center -. 可选 .-> K["Kubernetes 集群"]
+```
+
+1. 在中心打开「群集概览 → 服务器」，生成有效期 10 分钟的一次性邀请。
+2. 确认 Agent 能访问中心的接入地址。中心安装时使用回环地址的，请先[建立私密接入通道](deploy/快速安装.md#增加第二台服务器)。
+3. 在**新服务器**上执行以下命令，按提示选择授权上限并私密粘贴邀请。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shu2223/perch-panel/v0.21.0/install.sh | bash -s -- agent
+```
+
+回到中心核对安装器返回的完整公钥，批准后确认主机在线。默认只读，实际可用权限由中心和目标机共同限制。
+
+## 使用文档
+
+| 目标 | 入口 |
 | --- | --- |
-| 主机概览 | 主机与容器的 CPU、内存、网络趋势，系统盘占用与读写，负载及 CPU 占用前五的进程。悬停查看样本，按名称筛选容器。可选 1、3、5、15、30 或 60 分钟，支持单列、双列及暂停刷新。 |
-| 资源明细 | 查看单台主机的资源占用和运行中容器的最近采样。选择容器查看端口、数据挂载及日志。 |
-| 接管检查 | 在「服务器设置」打开[14 项本机检查](deploy/使用说明.md#接管检查)。从需要处理的事项进入对应页面，检查完成后刷新核对。未接入 Docker 和未授权控制服务等可选项单独标明。 |
-| 面板管理 | 检查[面板常驻与开机自启](deploy/使用说明.md#面板常驻与开机自启)。支持用户级安装，在[首次启动中断后](deploy/使用说明.md#首次安装意外中断)核对原文件并继续，网页创建工作目录和备份库，查看版本与运行方式，核对管理员已准备的新版程序，预览并确认升级、回退，启动检查失败后尝试恢复。 |
-| 登录与安全 | 核对最近 50 条登录记录，逐个或批量退出其他会话。在标准用户服务中验证当前密钥，保存新密钥后确认更换。 |
-| 系统信息 | 查看内核、架构、处理器、负载、可用空间和网卡累计计数。 |
-| 进程管理 | 从活跃进程或端口查找进程、父进程、所属服务、Docker 容器和日志。可[记录单个进程的 CPU 和内存趋势](deploy/使用说明.md#跟踪单个进程的资源变化)，核对峰值并下载 CSV。可向指定的同用户进程发送结束请求，复查退出、服务自动重启及主进程变化。 |
-| 系统服务 | 首页提示失败的系统服务。按状态筛选 systemd 系统服务和用户服务，查看日志、运行结果和依赖。可为指定服务启用启停、重启，用户服务还可切换自启。支持[独立的只读 HTTP 检查](deploy/使用说明.md#服务检查与恢复提醒)，连续两次异常或恢复后通知。 |
-| 日志中心 | 按启动周期、UTC 时间段、服务和级别筛选系统及用户日志，在结果中查找、下载文本，查看面板操作记录。 |
-| 系统维护 | 查看重启标记、磁盘空间和软件源索引时间，按需模拟 Ubuntu 软件包更新或自动清理，核对候选版本和暂缓数量。 |
-| 磁盘分析 | 查看本地挂载点和可用空间，按需分析常用目录下占用最大的 20 项。 |
-| 网络与端口 | 查看 TCP 监听、UDP 绑定和容器端口，按绑定地址、进程或容器定位服务。查看网卡和最多七天的分时流量。 |
-| 文件管理 | 在指定数据目录查找、新建、上传、下载、编辑、移动、复制文件，调整读写权限，打包和解压 ZIP，对比和恢复历史版本，按文件预览并清理旧版。 |
-| 备份恢复 | 备份指定文件或文件夹，安排每日计划，校验 ZIP 清单，与当前文件逐项比较，下载和重新导入副本。恢复到新目录，回读核对文件。可按来源预览并清理旧定时备份。 |
-| 消息通知 | 设置 CPU、内存和系统盘告警值，查看服务故障与恢复、资源告警、网站证书提醒及定时备份结果。可通过管理员指定的 Webhook 接收消息，支持重启后继续重试。 |
-| 网站管理 | 用独立 Caddy 实例绑定域名，按 IP 或 CIDR 限制网站来源，切换已授权的本机上游，启停与撤下网站，恢复上一版配置。核对 DNS、本机 HTTP 和代理 HTTPS。可在[证书检查](deploy/使用说明.md#检查网站证书)手动核对所有已启用网站，也可选择开启定时检查和到期提醒。 |
-| [K8s 工作室](docs/k8s-0200.png) | 切换已启用的集群和命名空间，查看[节点与用量](docs/k8s-nodes.png)、工作负载和容器日志。支持暂停与恢复节点调度、扩缩容、重启和 [YAML 部署](deploy/Kubernetes.md#yaml-部署)。写入前须预览并由同一会话确认。 |
-| 应用部署 | 接入本地 Docker。预览并后台部署 Nginx、Uptime Kuma、FreshRSS。可设或调整 [CPU 和内存上限](deploy/使用说明.md#应用资源上限)，调整时沿用当前镜像，可回退原容器。关闭页面后可从任务记录查看进度和本机 HTTP 检查结果。 |
-| 应用卷备份 | 停止面板部署的 FreshRSS 或 Uptime Kuma 后，备份命名卷，按授权[迁移到新主机](deploy/使用说明.md#迁移应用卷)，核对摘要、归档、运行平台和镜像 ID。恢复到独立的新卷和容器，复查数据及本机 HTTP。 |
-| 应用更新 | 0.5.0 起用面板模板创建的应用可更新、重建、切换回保留的旧容器。新建的模板卷解除全部容器引用后可重新挂载。 |
-| 资源引用 | 从磁盘分析或 Docker 管理进入，按容器和项目[核对镜像、数据卷和网络](deploy/使用说明.md#核对-docker-资源引用)，区分停用容器、保留卷和未查到引用的资源。 |
-| Compose | 识别现有项目，按依赖标签整组启停。可[提交 YAML 或 JSON 核对差异](deploy/使用说明.md#更新前核对配置)，逐个比较镜像、发布端口、命名卷和依赖，检查卷引用与主机监听。配置预览不执行变更。 |
-| 容器详情 | 检查状态、容器进程、日志、端口、挂载、网络及已有 Compose 项目名。启动、停止和重启都要单独确认。移除已停止的独立容器需输入名称，保留挂载卷。 |
-
-0.15.1 起新卷备份会记录镜像平台。旧副本恢复前请[单独核对当时使用的平台](deploy/使用说明.md#新旧副本的兼容性)。
-
-当前支持单管理员、已授权的受管主机与 Docker。K8s 工作室由管理中心独立访问。集群的 Pod 和 Service 状态在工作室内查看。暂不提供按 Compose 文件部署或重建、运行中数据库热备份、终端或安装系统更新。回退容器无法撤销卷内数据变更。文件管理需[在面板创建或手动指定独立工作目录](deploy/使用说明.md#文件管理)，主机管理默认只读，敏感操作需要[单独配置权限](deploy/使用说明.md#可选的管理权限)。本机 HTTP 检查只说明本机入口的响应情况。演示模式的数据全部由程序模拟，重启后还原。
-
-## 长期目标
-
-完成首次安装和访问配置后，普通用户只用浏览器就能管理一台 Ubuntu VPS。我们按日常任务衡量进度，从排查服务故障到恢复应用数据，逐项记录[15 项管理需求的当前状态与待补功能](docs/长期目标.md)。
-
-## 运行
-
-**Windows 电脑上先试用。** 打开 [Windows 演示说明](deploy/Windows演示.md)，在单独的 x64 演示包中双击 `Perch-Demo.exe`。无需安装服务，所有操作使用模拟数据，退出程序后还原。管理 Ubuntu VPS 请使用 Linux 版本。想先看已有业务的配置变更，可从「应用管理 → Compose → blog → 核对配置」打开示例，比较修改主机端口前后的差异。
-
-使用打包好的 Linux 文件时，按[安装说明](deploy/使用说明.md)核对来源。Ubuntu 普通用户可在解压目录执行 ./perch-panel --install，使用 SSH 转发登录。在「服务器设置 → 面板管理」查看[首次使用和升级步骤](deploy/使用说明.md#面板管理与回退)。编译源码需要 Rust 1.95 或更新版本。在已有项目根目录可直接执行下面的 cargo 命令。新克隆源码后请核对 Cargo.toml 中的版本，远程仓库可能尚未同步本地版本。
-
-```sh
-# 在 Perch 0.20.0 源码目录执行
-cargo run --locked -- --demo
-```
-
-打开 [本机演示](http://127.0.0.1:8787)。演示模式不读取真实主机或集群配置，不连接 Docker 和 Kubernetes，不需要密钥。只监听本机，勿通过代理对外分享。结束演示后，在终端按 Ctrl+C。
-
-```sh
-cargo build --release --locked
-./target/release/perch-panel
-```
-
-普通模式使用真实数据。交互式启动时从终端读取本次随机生成的访问密钥，在浏览器登录。后台服务需指定 `PERCH_TOKEN_FILE`。请在宿主机上运行，容器内读取的资源范围可能与宿主机不同。
-
-## 实现与边界
-
-- **Rust 单文件程序。** Axum 接收请求，Maud 在服务器生成 HTML 和 SVG，样式内嵌在二进制文件中。没有前端构建、外部字体、CDN、JavaScript、数据库或常驻代理。主机页预热后每 30 秒刷新一次，支持 gzip。
-- **主机采样。** 独立线程每 3 秒采样。首次采样不显示瞬时速率。网络排除回环和常见 Docker 虚拟接口，其他网桥、VPN 等可能重复计数。进程 CPU 按整机容量归一化。系统盘只看根挂载点，可用空间按当前用户口径计算。根挂载点无法映射到块设备时，读写速度显示为暂无数据。
-- **容器采样。** 后台每 15 秒统计全部容器的运行和异常状态，按名称采集最多 12 个运行中的容器。资源统计超时或缺少数据时保留已取得的运行状态和其他容器的统计，下个周期复查。读取完整列表最多等待 12 秒，每轮最多 14 秒。列表不可用时提示超时或连接异常，约 30 秒后重试。CPU 曲线以单核为 100%，资源明细中的占比则按整机核数归一化。内存扣除可识别的非活跃文件缓存，网络为收发合计。CPU 和网络需要两个样本才能计算差值。
-- **趋势记录。** 已接入版本管理的用户服务支持[保存本机记录](deploy/使用说明.md#本机记录)，包括近一小时主机趋势、分时流量、任务摘要和通知重试。容器曲线重启后重新采集。横轴采用 UTC。较长的窗口按时间分段并保留每段峰值对应的样本，悬停查看该样本的时刻和数值。每张容器图最多展示 12 条序列，优先显示近期活动的容器。
-- **提醒。** 系统盘使用率达到设定值时提示剩余空间。CPU 或内存连续 11 个采样点达到设定值时提示检查。在「消息通知」分别设置三项告警值，默认为 90%。超过 10 秒未采到新数据时标记过期。首页和通知中心共用告警值，通知中心另行采样并支持 Webhook 消息，不会自动修复故障。
-- **权限。** 默认监听回环地址，写操作核对 Host 和 Origin。会话存于内存，最长 12 小时，最多 8 个。支持独立 HTTPS 反向代理入口。容器日志最多取最近 100 行并截断至约 64 KiB，日志可能含敏感信息。请只让受信任的管理员接触面板和 Docker 套接字。
-- **Kubernetes。** 在服务器指定 `PERCH_KUBECONFIG`，或在 Pod 中设置 `PERCH_K8S_IN_CLUSTER=1`。工作室使用 kube-rs 按需连接，主机概览和接管检查均不触发集群请求。见[连接和权限说明](deploy/Kubernetes.md)。
-- **可选部署模块。** 每个 Node 归集一台主机的采样和部署目标。访问主机页面不会请求 Docker。真实部署通过 Bollard 访问本机 Docker API，镜像由服务端模板指定，不执行用户命令。真实模式只建一个 Node。远端认证、传输和主机切换尚未实现。
-
-## 参与开发
-
-```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
-
-在 Windows x64 上用 Python 3.11 或更高版本运行以下命令，可构建并核对独立演示包。目标目录需尚未创建。打包脚本会检查版本、依赖许可和本机构建路径，测试脚本仅启动两份临时模拟服务，不会打开系统浏览器。
-
-```powershell
-python -B tools/windows_demo.py outputs/Perch-Demo
-python -B tests/windows_demo.py outputs/Perch-Demo
-```
-
-自动测试会在回环地址创建临时模拟 Docker API，不要求本机安装 Docker，也不会更改真实容器。建议在可丢弃的 Ubuntu VPS 上单独验证联网拉取、镜像架构兼容性、首次配置、数据持久化和代理访问，再用于重要服务。
-
-在安装了用户级服务的 Ubuntu 测试机上，运行 `python3 tests/ubuntu_smoke.py --docker off` 可核对登录、主机采样和未连接 Docker 时的表现。接入 Docker 后改用 `--docker on`。可加 `--container-pid 主机PID` 验证一个运行稳定、已采样且在列表内的容器直属进程。脚本仅适用于本机回环入口，使用配置目录下的密钥，结束时退出测试会话，不改动服务或容器。使用标准用户服务时，可通过 [ubuntu_benchmark.py](tests/ubuntu_benchmark.py) 对照观察面板 RSS、进程 CPU、HTML 请求耗时和压缩正文大小。用 --expected 指定预期运行容器数，未接入 Docker 时使用 off。
-
-在空闲的 Ubuntu 测试机上可另运行 [python3 tests/ubuntu_trends.py](tests/ubuntu_trends.py)，将面板导出的单进程趋势与 Linux 计数对照。约需 45 秒，使用约三分之一个核心和额外 18 MiB 内存，占用一条临时观察记录。脚本仅观察自身，结束后停止记录并退出登录，已结束的记录按面板规则过期。
+| 下载与试用 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/tag/v0.21.0) · [Windows 模拟演示](deploy/Windows演示.md) |
+| 安装与维护 | [一键安装、升级、卸载、常见问题](deploy/快速安装.md) · [单机安装与日常管理](deploy/使用说明.md) |
+| 管理多机 | [权限与监控](docs/fleet/整合使用与验收.md) · [备用中心与故障恢复](docs/fleet/运行与交接.md) · [API 与命令行](docs/fleet/接口契约.md) |
+| 参与开发 | [源码运行与测试](docs/功能与开发.md#参与开发) · [产品路线](docs/长期目标.md) · [反馈问题](https://github.com/shu2223/perch-panel/issues) |
 
 ## 许可
 
 Copyright (c) 2026 Perch contributors
 
-Perch 的原创代码、界面和文档采用 [PolyForm Noncommercial License 1.0.0](LICENSE)。你可以在许可范围内学习、修改、分享项目，或在个人 VPS 上用于非商业项目。分发时请附带许可全文或其网址，并保留许可要求的声明。
-
-本许可不授权商业用途，例如将面板集成到收费产品中，或使用它向客户提供付费运维服务。许可中列出的教育、公益等机构适用相应条款。具体使用范围以英文许可原文为准。
-
-第三方依赖和应用模板引用的镜像各自遵循其原有许可。
+Perch 采用 [PolyForm Noncommercial 1.0.0](LICENSE)。源码公开，限非商业用途。第三方依赖及应用镜像遵循各自许可。

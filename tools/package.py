@@ -123,6 +123,7 @@ def package(dest: Path, arch=None):
         name = prefix + ".tar.gz"
         result[name] = archive(prefix, {
             "perch-panel": binary,
+            "快速安装.md": (ROOT / "deploy/快速安装.md").read_bytes(),
             "fleet-install.py": (ROOT / "deploy/fleet-install.py").read_bytes(),
             "fleetctl.py": (ROOT / "tools/fleetctl.py").read_bytes(),
             **{name: (ROOT / "docs/fleet" / name).read_bytes()
