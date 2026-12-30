@@ -125,6 +125,8 @@ class Node:
 
 def test(root, stack):
     a, b, c = [Node(root, x) for x in "abc"]
+    # Keep the signed-release check isolated from the public update feed.
+    a.env["PERCH_FLEET_RELEASES"] = str(root / "no-releases")
     for n in [a, b, c]:
         stack.callback(n.stop)
     a.id = a.cli("--fleet-init")
@@ -211,7 +213,11 @@ def test(root, stack):
     print("offline metrics recovered OK", flush=True)
 
     until(lambda: a.peer(b.id)["online"] and a.peer(c.id)["online"])
-    assert a.api("update", ids=[b.id, c.id], confirm=True)["outcomes"][1]["result"].get("error")
+    updates = a.api("update", ids=[b.id, c.id], confirm=True)["outcomes"]
+    assert [r["result"]["stage"] for r in updates] == ["rejected", "skipped"]
+    assert updates[0]["result"].get("error") and updates[1]["result"]["skipped"]
+    denied = a.api("update", ids=[c.id], confirm=True)["outcomes"][0]["result"]
+    assert denied["stage"] == "rejected" and "完全管理" in denied["error"]
     assert len(a.api("audit")) > 0
 
     a.api("standby", id=c.id, ok=False)
