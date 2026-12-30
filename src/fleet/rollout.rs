@@ -164,6 +164,7 @@ async fn switch(f: &Fleet, app: &App, plan: &Plan, action: Switch) -> Result<()>
         .changes
         .try_write()
         .context("仍有写入或后台任务")?;
+    ensure!(!app.node.ops.access.read_only(), "管理中心处于只读模式");
     {
         let db = f.0.lock().unwrap();
         plan.validate(&db)?;
@@ -202,6 +203,7 @@ async fn run(f: &Fleet, app: &App, plan: &Plan, cat: &Catalog, scheduled: bool) 
         let p = eligible(n, cat)?;
         let release = &cat.releases[&p];
         let path = feed::download(release.clone(), cat.version.clone()).await?;
+        ensure!(!app.node.ops.access.read_only(), "管理中心处于只读模式");
         let fresh = list(f, app, plan).await?;
         ensure!(eligible(node(&fresh, id)?, cat)? == p, "目标平台已变化");
         if plan.center {
@@ -285,7 +287,8 @@ async fn tick(f: &Fleet, app: &App, epoch: u64) -> Result<()> {
 pub(super) async fn scheduler(f: Fleet, app: App, epoch: u64) {
     sleep(Duration::from_secs(8)).await;
     loop {
-        if feed::key().is_ok()
+        if !app.node.ops.access.read_only()
+            && feed::key().is_ok()
             && let Err(e) = tick(&f, &app, epoch).await
         {
             eprintln!("检查更新：{e}");

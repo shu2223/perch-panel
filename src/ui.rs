@@ -147,6 +147,7 @@ pub(crate) fn shell(
                         button.host-identity popovertarget="host-picker" title="切换服务器"{(identity)(icon("chevron"))}
                         (crate::fleet_demo::switcher())
                     }@else{div.host-identity{(identity)}}
+                    (crate::access::mast())
                 }
                 @if global && title!="服务器" {
                     form.global-search action="/fleet/servers" method="get" role="search"{
@@ -381,17 +382,15 @@ fn container_status(data: &History, now: u64) -> Markup {
     }
 }
 fn sampling_note(data: &History, now: u64, show_link: bool) -> Markup {
-    use crate::container_history::ListIssue;
     if data.latest(now).is_none() {
-        if data.samples.is_empty() && data.error != Some(ListIssue::Timeout) {
+        if data.samples.is_empty() && data.error.is_none() {
             return html! {};
         }
         return html! { div.warn{(icon("alert"))
             span{
-                "Docker 采样中断。"
+                "Docker 采样中断。容器数量未知。"
                 @match data.error {
-                    Some(ListIssue::Timeout) => {"读取容器列表超时，将自动重试。"}
-                    Some(ListIssue::Unavailable) => {"未能读取容器列表，请检查 Docker 服务和权限。"}
+                    Some(issue) => {(issue.message())}
                     None => {"容器列表已过期。"}
                 }
                 @if let Some(last)=data.samples.back() {"上次获取于 "(date(last.epoch))"。旧图表仅供参考。"}
@@ -804,7 +803,8 @@ mod tests {
         let first = sampling_note(&data, 101, true).into_string();
         assert!(first.contains("列表超时") && !first.contains("上次获取"));
         data.error = Some(crate::container_history::ListIssue::Unavailable);
-        assert!(sampling_note(&data, 101, true).into_string().is_empty());
+        let denied = sampling_note(&data, 101, true).into_string();
+        assert!(denied.contains("容器数量未知") && !denied.contains("0 个"));
     }
     #[test]
     fn spikes_are_not_sustained_pressure() {

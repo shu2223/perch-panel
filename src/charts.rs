@@ -609,7 +609,7 @@ pub fn grid(view: &Reading, data: &History, opt: &Options) -> Html {
             (crate::ui::processes(h))
             @if !containers{
                 section.panel.nodocker{h2{"Docker"}
-                    p.muted{@if data.error==Some(crate::container_history::ListIssue::Timeout){"正在等待 Docker 恢复响应，主机监控仍可使用。"}@else if data.error.is_some(){"Docker 统计未连接，主机监控仍可使用。"}@else if data.samples.is_empty(){"正在检查本机 Docker…"}@else{"当前没有运行中容器的采样数据。"}}
+                    p.muted{@if let Some(issue)=data.error{"容器数量未知。"(issue.message())"主机监控仍可使用。"}@else if data.samples.is_empty(){"正在检查本机 Docker…"}@else{"当前没有运行中容器的采样数据。"}}
                     a.control href="/docker"{"查看 Docker"(icon("right"))}
                 }
             }

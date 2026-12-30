@@ -25,6 +25,29 @@ const SAMPLE_BUDGET: Duration = Duration::from_secs(14);
 pub enum ListIssue {
     Timeout,
     Unavailable,
+    Denied,
+    Stopped,
+    Missing,
+}
+impl ListIssue {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Timeout => "读取容器列表超时，将自动重试。",
+            Self::Denied => crate::engine::DENIED,
+            Self::Missing => crate::engine::MISSING,
+            Self::Stopped => crate::engine::STOPPED,
+            Self::Unavailable => "未能读取容器列表，请检查 Docker 服务和权限。",
+        }
+    }
+    fn from_message(msg: String) -> Self {
+        match msg.as_str() {
+            crate::engine::DENIED => Self::Denied,
+            crate::engine::STOPPED => Self::Stopped,
+            crate::engine::MISSING => Self::Missing,
+            crate::engine::TIMED_OUT => Self::Timeout,
+            _ => Self::Unavailable,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -154,7 +177,7 @@ impl Collector {
         let listed = timeout(budget, self.discover())
             .await
             .map_err(|_| ListIssue::Timeout)
-            .and_then(|r| r.map_err(|_| ListIssue::Unavailable));
+            .and_then(|r| r.map_err(ListIssue::from_message));
         let active = match listed {
             Ok(rows) => rows,
             Err(reason) => {
@@ -238,7 +261,7 @@ impl Collector {
         docker
             .list_containers(Some(options))
             .await
-            .map_err(|_| "无法列出容器，请检查 Docker 连接和权限。".to_owned())
+            .map_err(crate::engine::explain)
     }
 }
 
@@ -314,6 +337,9 @@ mod tests {
                 StatusCode::SERVICE_UNAVAILABLE,
                 r#"{"message":"private-error"}"#.into(),
             );
+            if uri.path().ends_with("/containers/json") && phase == 5 {
+                return (StatusCode::FORBIDDEN, r#"{"message":"denied"}"#.into());
+            }
             if uri.path().ends_with("/containers/json") && phase == 4 {
                 std::future::pending::<()>().await;
             }
@@ -391,6 +417,10 @@ mod tests {
         let error = collector.sample().await.err().unwrap();
         assert_eq!(error, ListIssue::Unavailable);
         assert!(collector.previous.is_empty() && collector.engine.is_none());
+        phase.store(5, Ordering::SeqCst);
+        let client = Docker::connect_with_http(&addr, 3, bollard::API_DEFAULT_VERSION).unwrap();
+        collector.engine = Some(Engine(client));
+        assert_eq!(collector.sample().await.err(), Some(ListIssue::Denied));
         phase.store(4, Ordering::SeqCst);
         let client = Docker::connect_with_http(&addr, 3, bollard::API_DEFAULT_VERSION).unwrap();
         collector.engine = Some(Engine(client));

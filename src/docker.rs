@@ -246,8 +246,13 @@ async fn index(State(app): State<App>, Query(view): Query<View>) -> Response {
                 Err(msg)=>section.panel.offline{
                     (icon("box")) h2{"Docker 未连接"}
                     p{(msg)}
-                    p.muted{"主机监控仍可正常使用。已安装 Docker 时，请检查本地服务和套接字访问权限。"}
-                    a.control href="https://docs.docker.com/engine/install/ubuntu/" rel="noreferrer" target="_blank"{"Ubuntu 安装指南 ↗"}
+                    p.muted{"容器数量未知。主机监控仍可正常使用。恢复后请刷新复查。"}
+                    @if msg==crate::engine::MISSING {
+                        a.control href="https://docs.docker.com/engine/install/ubuntu/" rel="noreferrer" target="_blank"{"Ubuntu 安装指南 ↗"}
+                    }
+                    @if crate::fleet::remote(){
+                        a.control href="/system/checks"{"检查 Agent 权限"}
+                    }
                 },
                 Ok(snap)=>{
                     @let tab=view.tab.as_deref().unwrap_or("containers");

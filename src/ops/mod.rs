@@ -29,11 +29,13 @@ use std::{
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub struct Operations {
+    pub(crate) access: crate::access::Access,
     policy: services::Policy,
     preview: Option<Mutex<services::Preview>>,
     events: Mutex<VecDeque<String>>,
-    checked: std::sync::atomic::AtomicU64,
-    failures: RwLock<Option<(String, usize, u64)>>,
+    failures: RwLock<Option<services::Snapshot>>,
+    incidents: services::incident::Book,
+    scanning: tokio::sync::Mutex<()>,
     files: services::UnitFiles,
     net_scan: Arc<tokio::sync::Semaphore>,
     commands: tokio::sync::Semaphore,
@@ -51,11 +53,13 @@ impl Operations {
             services::Policy::from_env(port)?
         };
         Ok(Arc::new(Self {
+            access: crate::access::Access::new(demo),
             policy,
             preview: demo.then(|| Mutex::new(services::Preview::new())),
             events: Default::default(),
             failures: Default::default(),
-            checked: Default::default(),
+            incidents: services::incident::Book::new(demo),
+            scanning: Default::default(),
             files: Default::default(),
             net_scan: Arc::new(tokio::sync::Semaphore::new(2)),
             commands: tokio::sync::Semaphore::new(4),

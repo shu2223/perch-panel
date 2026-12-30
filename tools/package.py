@@ -132,6 +132,9 @@ def package(dest: Path, arch=None):
             "install.sh": (ROOT / "install.sh").read_bytes(),
             "migrate-updates.py": (ROOT / "deploy/migrate-updates.py").read_bytes(),
             "fleet-install.py": (ROOT / "deploy/fleet-install.py").read_bytes(),
+            "agent-access.py": (ROOT / "deploy/agent-access.py").read_bytes(),
+            "docker-read.py": (ROOT / "deploy/docker-read.py").read_bytes(),
+            "center-access.py": (ROOT / "deploy/center-access.py").read_bytes(),
             "fleetctl.py": (ROOT / "tools/fleetctl.py").read_bytes(),
             **{name: (ROOT / "docs/fleet" / name).read_bytes()
                for name in ("运行与交接.md", "接口契约.md", "整合使用与验收.md", "更新中心.md")},

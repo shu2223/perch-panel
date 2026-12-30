@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Per-user Ubuntu installation. Run from a trusted, unpacked release."""
+"""Ubuntu user center or administrator-confirmed Agent, from a trusted release."""
 
 import argparse
-import getpass
 import http.client
-import json
 import socket
 import time
 import os
@@ -62,28 +60,33 @@ def main():
                 pass
         except OSError as exc:
             p.error(f"本机网页或接入地址不可用，请核对本机 IP 和端口占用。{exc}")
+    if a.role == "agent":
+        helper = Path(__file__).resolve().with_name("agent-access.py")
+        if not helper.is_file() or not helper.with_name("docker-read.py").is_file():
+            p.error("缺少 Agent 权限组件，请使用已核验的完整新版 Linux 安装包")
+        if not Path("/usr/bin/sudo").is_file():
+            p.error("需由管理员提供 sudo 才能安装 Agent 系统服务")
+        if Path("/var/lib/perch-agent/current").exists() or any(
+            os.path.lexists(Path("/etc/systemd/system") / name)
+            for name in ("perch-agent.service", "perch-agent-read.socket", "perch-agent-read.service")
+        ):
+            p.error("已有 Agent 或同名系统服务。请在完整安装包目录使用 agent-access.py 切换权限，不要重复安装")
+        if a.check:
+            print("已核对 Agent 组件和本机服务名称，未写入配置。sudo 授权、运行身份、Docker 和连接在安装时验证。")
+            return
+        print("将通过 sudo 安装系统服务。只读可查看 Docker 日志，标准可控制 Docker（等同整机控制），完全权限持续以 root 运行。", flush=True)
+        command = ["/usr/bin/sudo", "/usr/bin/python3", "-I", str(helper), a.level,
+                   "--install", "--binary", str(a.binary.resolve()), "--port", str(a.port)]
+        if a.bind:
+            command += ["--bind", a.bind, "--address", a.address]
+        if a.candidate:
+            command += ["--candidate"]
+        raise SystemExit(subprocess.run(command).returncode)
     if a.check:
         print("安装前检查通过，未写入配置")
         return
-    ticket = (
-        getpass.getpass("粘贴中心签发的单次邀请 JSON（输入隐藏） ") if a.role == "agent" else ""
-    )
-    if a.role == "agent":
-        try:
-            invitation = json.loads(ticket)
-            if not isinstance(invitation, dict) or not isinstance(invitation["code"], str) or len(invitation["code"]) != 64:
-                raise ValueError
-            leader = invitation["leader"]
-            if not all(isinstance(leader[k], str) and leader[k].isprintable() for k in ("id", "address", "cert")):
-                raise ValueError
-            if not isinstance(invitation["epoch"], int):
-                raise ValueError
-        except (ValueError, TypeError, KeyError, IndexError):
-            p.error("邀请格式错误，未创建服务。请复制完整的邀请 JSON")
-        print("请独立核对管理中心地址和公钥", leader["address"], leader["id"])
     print(f"角色 {a.role}，本机授权上限 {a.level}，数据保存在 {root}")
-    if a.role == "center" or a.candidate:
-        print("群集授权上限不限制中心网页管理员已有的本机管理权限。请妥善保管登录密钥。")
+    print("群集授权上限不限制中心网页管理员已有的本机管理权限。请妥善保管登录密钥。")
     if a.bind:
         print(f"中心激活时将监听 {a.bind}，接入地址 {a.address}。请核实访问范围。")
     if a.level != "read":
@@ -102,8 +105,7 @@ def main():
     (root / "settings").write_text("".join(f"{k}={v}\n" for k, v in cfg.items()), encoding="utf8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PERCH_")}
     env.update(cfg, PERCH_FLEET_DIR=str(root), PERCH_TOKEN_FILE=str(token))
-    cmd = "--fleet-init" if a.role == "center" else "--fleet-join"
-    node = subprocess.check_output([binary, cmd], env=env, input=ticket, text=True).strip()
+    node = subprocess.check_output([binary, "--fleet-init"], env=env, text=True).strip()
     print("节点公钥", node)
     if a.candidate:
         print("仅显示一次，请独立离线保管恢复凭据")
@@ -133,8 +135,6 @@ WantedBy=default.target
         time.sleep(0.5)
         if subprocess.run(["systemctl", "--user", "is-active", "--quiet", service.name]).returncode:
             continue
-        if a.role == "agent":
-            break
         conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=2)
         try:
             conn.request("GET", "/login")
@@ -151,14 +151,11 @@ WantedBy=default.target
                             capture_output=True, text=True)
     if linger.stdout.strip() != "yes":
         print("未确认用户常驻。退出 SSH 后服务可能停止，需由管理员核对并按需开启 linger。")
-    if a.role == "agent":
-        print("Agent 服务已启动，连接尚待核实。请在中心核对以上公钥并批准，复查在线状态。")
-    else:
-        print(f"管理中心登录页检查通过。请在个人电脑新开终端，将 USER@HOST 换成 SSH 登录目标。")
-        print(f"ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:{a.port}:127.0.0.1:{a.port} USER@HOST")
-        print("若转发报错或 SSH 退出，请勿输入密钥。")
-        print(f"浏览器打开 http://127.0.0.1:{a.port} ，仅在服务器私密终端查看登录密钥")
-        print("cat ~/.local/share/perch-fleet/login")
+    print(f"管理中心登录页检查通过。请在个人电脑新开终端，将 USER@HOST 换成 SSH 登录目标。")
+    print(f"ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:{a.port}:127.0.0.1:{a.port} USER@HOST")
+    print("若转发报错或 SSH 退出，请勿输入密钥。")
+    print(f"浏览器打开 http://127.0.0.1:{a.port} ，仅在服务器私密终端查看登录密钥")
+    print("cat ~/.local/share/perch-fleet/login")
 
 
 if __name__ == "__main__":

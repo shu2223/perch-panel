@@ -366,6 +366,112 @@ async fn theme_changes_use_a_same_origin_post() {
 }
 
 #[tokio::test]
+async fn center_can_lower_then_restore_management_access() {
+    let app = panel(true);
+    let home = body(send(&app, "/", None, ORIGIN, "").await).await;
+    assert!(home.contains("/center/access") && home.contains("标准权限"));
+    let op = "/system/services/system/demo-web.service/restart";
+    for (old, new, expected) in [
+        ("standard", "full", "完全权限"),
+        ("full", "read", "只读权限"),
+        ("read", "standard", "标准权限"),
+    ] {
+        let form = format!("from={old}&level={new}&confirm=yes");
+        let res = send(&app, "/center/access", Some(&form), ORIGIN, "").await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        let overview = body(send(&app, "/fleet", None, ORIGIN, "").await).await;
+        assert!(overview.contains(expected));
+        if new == "read" {
+            assert_eq!(
+                send(&app, op, Some("confirm=yes&stamp=1"), ORIGIN, "")
+                    .await
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    assert_eq!(
+        send(&app, op, Some("confirm=yes&stamp=1"), ORIGIN, "")
+            .await
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+}
+
+#[tokio::test]
+async fn identity_changes_require_confirmation_and_the_current_center() {
+    let app = panel(true);
+    for (url, form, origin) in [
+        (
+            "/center/access",
+            "from=standard&level=full&confirm=no",
+            ORIGIN,
+        ),
+        (
+            "/center/access",
+            "from=standard&level=full&confirm=yes",
+            "null",
+        ),
+        ("/center/access", "from=read&level=full&confirm=yes", ORIGIN),
+        (
+            "/nodes/jp/center/access",
+            "from=standard&level=full&confirm=yes",
+            ORIGIN,
+        ),
+    ] {
+        assert!(
+            send(&app, url, Some(form), origin, "")
+                .await
+                .status()
+                .is_client_error()
+        );
+    }
+    assert!(
+        body(send(&app, "/", None, ORIGIN, "").await)
+            .await
+            .contains("标准权限")
+    );
+}
+
+#[tokio::test]
+async fn ignore_then_archive_a_single_failure() {
+    let app = panel(true);
+    let unit = "/system/services/system/demo-web.service";
+    let submit = format!("{unit}/incident");
+    let initial = body(send(&app, unit, None, ORIGIN, "").await).await;
+    assert!(initial.contains("失败原因") && initial.contains("无法连接上游"));
+    for (action, status) in [
+        ("ignore", StatusCode::SEE_OTHER),
+        ("archive", StatusCode::SEE_OTHER),
+        ("archive", StatusCode::CONFLICT),
+    ] {
+        let form = format!("incident=demo-1&op={action}&confirm=yes");
+        assert_eq!(
+            send(&app, &submit, Some(&form), ORIGIN, "").await.status(),
+            status
+        );
+        for path in ["/", "/fleet/alerts"] {
+            assert!(
+                !body(send(&app, path, None, ORIGIN, "").await)
+                    .await
+                    .contains("系统服务失败")
+            );
+        }
+        if action == "ignore" {
+            assert!(
+                body(send(&app, unit, None, ORIGIN, "").await)
+                    .await
+                    .contains("本次已忽略")
+            );
+        }
+    }
+    let history = body(send(&app, "/system/services/history", None, ORIGIN, "").await).await;
+    assert!(history.contains("已清除失败标记") && history.contains("无法连接上游"));
+    let after = body(send(&app, unit, None, ORIGIN, "").await).await;
+    assert!(after.contains("inactive") && !after.contains("Started demo-web"));
+}
+
+#[tokio::test]
 async fn service_incident_to_recovery_is_visible_across_pages() {
     let app = panel(true);
     let detail = "/system/services/system/demo-web.service";

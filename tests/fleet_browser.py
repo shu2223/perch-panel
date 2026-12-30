@@ -28,6 +28,8 @@ def check(root, stack):
         assert "模拟数据" not in page.locator("body").inner_text()
         assert page.locator("a.node-line").count() == 1
         page.get_by_text("接入与管理", exact=True).click()
+        assert page.locator('#invite option').all_text_contents() == ["只读权限", "标准权限", "完全权限"]
+        assert "整机控制权" in page.locator("main").inner_text()
         page.locator('#invite input[name=name]').fill("tokyo")
         page.locator('#invite select').select_option("standard")
         page.locator('#invite button').click()
@@ -112,6 +114,16 @@ def check(root, stack):
         policy.locator('[name="confirm"]').check()
         policy.locator('button[value="policy"]').click()
         assert a.peer(b.id)["level"] == "read"
+        page.goto(prefix + "/docker/new/nginx")
+        assert "只读权限" in page.locator("main").inner_text()
+        assert page.locator("main form[method=post]").count() == 0
+        page.goto(prefix + "/system/checks")
+        page.get_by_text("在目标机切换权限或修复旧版安装").click()
+        assert "agent-access.py" in page.locator("main").inner_text()
+        for width in (1440, 390, 320):
+            page.set_viewport_size({"width": width, "height": 860})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.set_viewport_size({"width": 1440, "height": 900})
         assert page.goto(prefix + "/files").status >= 400
         assert page.goto(prefix + "/system/access").status >= 400
         b.stop()

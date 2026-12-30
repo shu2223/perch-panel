@@ -29,6 +29,9 @@ for arch in targets:
     with tarfile.open(path) as tar:
         assert all(m.isfile() and m.name.startswith(prefix + "/") and ".." not in m.name
                    for m in tar)
+        for component in ("agent-access.py", "docker-read.py"):
+            assert tar.extractfile(prefix + "/" + component).read() == (root / "deploy" / component).read_bytes()
+        assert tar.extractfile(prefix + "/center-access.py").read() == (root / "deploy/center-access.py").read_bytes()
         for guide in ("快速安装.md", "使用说明.md"):
             text = tar.extractfile(prefix + "/" + guide).read().decode()
             for link in re.findall(r"\]\(([^)]+)\)", text):

@@ -344,11 +344,29 @@ impl Notices {
 pub fn start(app: &App) {
     let node = app.node.clone();
     tokio::spawn(async move {
+        let mut previous = std::collections::BTreeMap::new();
         loop {
             {
                 let host = node.reading.read().unwrap();
                 if host.sampled.elapsed() <= Duration::from_secs(15) {
-                    node.notices.sample(&host.host, node.ops.failed_status());
+                    let alerts = node.ops.alerts();
+                    let visible = alerts.as_ref().map(|a| !a.is_empty());
+                    if let Some(now) = alerts {
+                        if now
+                            .iter()
+                            .any(|(name, stamp)| previous.get(name) != Some(stamp))
+                        {
+                            node.notices.data.lock().unwrap().watches[0] = Watch::default();
+                        }
+                        previous = now;
+                    }
+                    if visible == Some(false) && node.ops.notification_status() == Some(true) {
+                        // Silently re-arm on acknowledgement, without a false recovery message.
+                        node.notices.data.lock().unwrap().watches[0] = Watch::default();
+                        node.notices.sample(&host.host, None);
+                    } else {
+                        node.notices.sample(&host.host, visible);
+                    }
                 } else {
                     node.notices.missing_sample();
                 }

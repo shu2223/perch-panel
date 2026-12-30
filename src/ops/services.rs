@@ -1,4 +1,5 @@
 pub(super) mod availability;
+pub(super) mod incident;
 mod journal;
 use super::*;
 use crate::ui::pair;
@@ -23,6 +24,12 @@ const OFFLINE: &str = "无法读取 systemd。请确认主机使用 systemd，�
 const MAX_LIST: u64 = 2 * 1024 * 1024;
 const MAX_LOG: u64 = 64 * 1024;
 type Fields = BTreeMap<String, String>;
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    checked: u64,
+    raw: BTreeMap<String, u64>,
+    visible: BTreeMap<String, u64>,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -65,6 +72,10 @@ fn protected(name: &str) -> bool {
             stem,
             "perch-panel"
                 | "perch-fleet"
+                | "perch-center"
+                | "perch-agent"
+                | "perch-agent-read"
+                | "perch-lower"
                 | "ssh"
                 | "sshd"
                 | "dbus"
@@ -549,15 +560,63 @@ impl Operations {
         }
         (all.into_values().collect(), notice)
     }
-    pub(super) async fn refresh_failures(&self) {
-        let result = self.units(Scope::System, true).await;
-        if let Ok(units) = result {
-            *self.failures.write().unwrap() = units
-                .first()
-                .map(|u| (u.unit.clone(), units.len(), unix_seconds()));
-            self.checked
-                .store(unix_seconds(), std::sync::atomic::Ordering::Release);
+    async fn scan_failures(&self) -> Result<Vec<Unit>> {
+        let mut units = self.units(Scope::System, true).await?;
+        if self.preview.is_none() {
+            // One bounded systemctl query per batch, even with multiple failed units.
+            for chunk in units.chunks_mut(64) {
+                let mut args = vec!["show", "--property=Id,StateChangeTimestampMonotonic", "--"];
+                args.extend(
+                    chunk
+                        .iter()
+                        .map(|u| u.unit.as_str())
+                        .filter(|v| unit_name(v)),
+                );
+                if args.len() == 3 {
+                    continue;
+                }
+                let text = self
+                    .command(Tool::System, Scope::System, &args, MAX_LIST, false)
+                    .await?;
+                for group in text.split("\n\n") {
+                    let fields = group
+                        .lines()
+                        .filter_map(|l| l.split_once('='))
+                        .collect::<BTreeMap<_, _>>();
+                    if let (Some(name), Some(stamp)) = (
+                        fields.get("Id"),
+                        fields.get("StateChangeTimestampMonotonic"),
+                    ) && let Some(row) = chunk.iter_mut().find(|u| u.unit == *name)
+                    {
+                        row.stamp = stamp.parse().map_err(|_| OFFLINE)?;
+                    }
+                }
+            }
         }
+        Ok(units)
+    }
+    fn snapshot<'a>(&self, units: impl Iterator<Item = &'a Unit>) -> Snapshot {
+        let mut s = Snapshot {
+            checked: unix_seconds(),
+            raw: Default::default(),
+            visible: Default::default(),
+        };
+        for u in units {
+            s.raw.insert(u.unit.clone(), u.stamp);
+            if !self.incidents.ignored(u) {
+                s.visible.insert(u.unit.clone(), u.stamp);
+            }
+        }
+        s
+    }
+    pub(super) async fn refresh_failures(&self) {
+        let _scan = self.scanning.lock().await;
+        let result = self
+            .scan_failures()
+            .await
+            .ok()
+            .map(|units| self.snapshot(units.iter()));
+        *self.failures.write().unwrap() = result;
     }
     pub(crate) fn configure_demo_agent(&self) {
         if let Some(sim) = &self.preview {
@@ -576,26 +635,51 @@ impl Operations {
             }
         }
     }
-    pub(crate) fn failed_status(&self) -> Option<bool> {
+    fn recent_failures(&self) -> Option<Snapshot> {
         if let Some(sim) = &self.preview {
-            return Some(sim.lock().unwrap().failures().is_some());
+            let sim = sim.lock().unwrap();
+            return Some(
+                self.snapshot(
+                    sim.units
+                        .iter()
+                        .filter(|(s, u)| *s == Scope::System && u.active == "failed")
+                        .map(|(_, u)| u),
+                ),
+            );
         }
-        let checked = self.checked.load(std::sync::atomic::Ordering::Acquire);
-        (checked > 0 && unix_seconds().abs_diff(checked) <= 90)
-            .then(|| self.failures.read().unwrap().is_some())
+        self.failures
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(|s| unix_seconds().abs_diff(s.checked) <= 90)
+            .cloned()
+    }
+    pub(crate) fn notification_status(&self) -> Option<bool> {
+        self.recent_failures().map(|s| !s.raw.is_empty())
+    }
+    pub(crate) fn alerts(&self) -> Option<BTreeMap<String, u64>> {
+        self.recent_failures().map(|s| s.visible)
+    }
+    pub(crate) fn failed_status(&self) -> Option<bool> {
+        self.alerts().map(|a| !a.is_empty())
+    }
+    pub(crate) fn failed_url(&self) -> String {
+        self.alerts()
+            .and_then(|a| (a.len() == 1).then(|| a.into_keys().next()).flatten())
+            .filter(|u| unit_name(u))
+            .map_or_else(
+                || "/system/services?state=failed".into(),
+                |u| format!("/system/services/system/{u}"),
+            )
     }
     pub fn health(&self) -> Markup {
-        let issue = if let Some(sim) = &self.preview {
-            sim.lock().unwrap().failures()
-        } else {
-            self.failures.read().unwrap().clone()
-        };
-        let Some((unit, count, t)) = issue else {
+        let Some(alerts) = self.alerts() else {
             return html! {};
         };
-        if unix_seconds().abs_diff(t) > 90 {
+        let count = alerts.len();
+        let Some(unit) = alerts.into_keys().next() else {
             return html! {};
-        }
+        };
         let url = if count == 1 && unit_name(&unit) {
             format!("/system/services/system/{unit}")
         } else {
@@ -623,6 +707,9 @@ impl Operations {
                 .clone();
             let mut values = Fields::new();
             let failed = row.active == "failed";
+            if failed {
+                values.insert("StateChangeTimestamp".into(), "10:14:33 UTC · 演示".into());
+            }
             values.insert(
                 "Result".into(),
                 if failed { "exit-code" } else { "success" }.into(),
@@ -647,7 +734,7 @@ impl Operations {
         }
         const FIELDS: &str = concat!(
             "--property=Id,LoadState,ActiveState,SubState,Description,UnitFileState,",
-            "StateChangeTimestampMonotonic,Result,MainPID,ExecMainStatus,NRestarts,ActiveEnterTimestamp,Requires"
+            "StateChangeTimestampMonotonic,StateChangeTimestamp,Result,MainPID,ExecMainStatus,NRestarts,ActiveEnterTimestamp,Requires"
         );
         let text = self
             .command(
@@ -680,10 +767,7 @@ impl Operations {
         Ok((row, values))
     }
     async fn control(&self, scope: Scope, name: &str, op: &str, stamp: u64) -> Result<()> {
-        if !self.policy.allowed.contains_key(&(scope, name.into()))
-            || protected(name)
-            || verb(op).is_none()
-        {
+        if !self.can_control(scope, name) || protected(name) || verb(op).is_none() {
             return Err(DENIED);
         }
         let (row, _) = self.details(scope, name).await?;
@@ -780,6 +864,11 @@ fn log_view(result: Result<String>) -> Markup {
 }
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .route("/system/services/history", get(incident::history))
+        .route(
+            "/system/services/{scope}/{unit}/incident",
+            axum::routing::post(incident::action),
+        )
         .route("/system/services", get(list))
         .route(
             "/system/availability",
@@ -820,7 +909,7 @@ async fn list(State(app): State<App>, Query(filter): Query<Filter>) -> Response 
     let failed = units.iter().filter(|u| u.active == "failed").count();
     let active = units.iter().filter(|u| u.active == "active").count();
     let term = filter.q.trim().to_lowercase();
-    let managed = |u: &Unit| ops.policy.allowed.contains_key(&(scope, u.unit.clone()));
+    let managed = |u: &Unit| ops.can_control(scope, &u.unit);
     units.retain(|u| {
         let state = match filter.state.as_str() {
             "" => true,
@@ -862,6 +951,7 @@ async fn list(State(app): State<App>, Query(filter): Query<Filter>) -> Response 
                     div.buttons{
                         span.muted{"共 "(total)" 项 · "(active)" 运行 · "(failed)" 失败"}
                         a.control href="/system/availability"{(icon("web"))"服务检查"}
+                        a.control href="/system/services/history"{(icon("history"))"故障历史"}
                     }
                 }
                 form.os-filter method="get"{
@@ -911,7 +1001,10 @@ async fn detail(State(app): State<App>, Path((scope, name)): Path<(Scope, String
             );
         }
     };
-    let managed = ops.policy.allowed.get(&(scope, name.clone()));
+    let managed = ops.can_control(scope, &name);
+    if scope == Scope::System && ops.preview.is_none() {
+        ops.refresh_failures().await;
+    }
     let href = unit.url(scope);
     let get = |k: &str| {
         fields
@@ -938,12 +1031,13 @@ async fn detail(State(app): State<App>, Path((scope, name)): Path<(Scope, String
                 }
                 div.buttons.os-actions{
                     a.control href=(&href){(icon("refresh"))"复查"}
-                    @if managed.is_some(){
+                    @if managed{
                         @for op in ["start","restart","stop","enable","disable"] {
                             @if unit.permits(scope,op){a.control href=(format!("{href}/{op}")){(verb(op).unwrap())}}
                         }
-                    }@else{span.muted{"只读 · 未授权服务操作"}}
+                    }@else{span.muted{"只读 · 未授权服务操作"} @if crate::fleet_demo::center(){a.control href="/center/access"{"调整权限"}}}
                 }
+                @if unit.active=="failed" {(incident::summary(ops,scope,&unit,&fields,&logs))}
                 @if let Some((port,status))=check{
                     @let ok=status.is_some_and(|code|(200..400).contains(&code));
                     div.hint[ok].warn[!ok]{(icon("web"))
@@ -981,7 +1075,7 @@ async fn confirm(
     let Some(label) = verb(&op) else {
         return error(&app, "services", UNIT_HELP, StatusCode::NOT_FOUND);
     };
-    if !ops.policy.allowed.contains_key(&(scope, name.clone())) {
+    if !ops.can_control(scope, &name) {
         return error(&app, "services", DENIED, StatusCode::FORBIDDEN);
     }
     let unit = match ops.details(scope, &name).await {
@@ -1031,7 +1125,7 @@ async fn act(
     if f.confirm != "yes" || !unit_name(&name) || verb(&op).is_none() {
         return error(&app, "services", UNIT_HELP, StatusCode::BAD_REQUEST);
     }
-    if !ops.policy.allowed.contains_key(&(scope, name.clone())) {
+    if !ops.can_control(scope, &name) {
         return error(&app, "services", DENIED, StatusCode::FORBIDDEN);
     }
     let Ok(_guard) = app.node.writes.try_lock() else {
@@ -1131,6 +1225,8 @@ mod tests {
             "user:../demo.service",
             "user:perch-panel.service",
             "user:perch-fleet.service",
+            "system:perch-agent.service",
+            "system:perch-agent-read.service",
             "system:sshd@abc.service",
             "system:app.service=8787",
             "system:app.service=0",

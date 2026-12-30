@@ -22,7 +22,7 @@ import tarfile
 import tempfile
 import urllib.request
 
-VERSION = "0.22.0"
+VERSION = "0.22.1"
 BASE = "https://github.com/shu2223/perch-panel/releases/download/v" + VERSION + "/"
 parser = argparse.ArgumentParser(description="Perch Ubuntu 安装向导")
 parser.add_argument("role", nargs="?", choices=["center", "agent"], default="center")
@@ -64,7 +64,10 @@ def unpack(folder, arch):
             digest.update(chunk)
     require(matches == [digest.hexdigest()], "SHA-256 校验失败，未执行包内程序。请重新下载同一版本的包和清单。")
     with tarfile.open(archive, "r:gz") as package:
-        for name in ("perch-panel", "fleet-install.py"):
+        files = ["perch-panel", "fleet-install.py"]
+        if args.role == "agent":
+            files.extend(["agent-access.py", "docker-read.py"])
+        for name in files:
             member = package.getmember(stem + "/" + name)
             require(member.isfile() and 0 < member.size <= 128 * 1024 * 1024, "包内容无效")
             with package.extractfile(member) as source, (folder / name).open("xb") as out:
@@ -120,9 +123,12 @@ def run():
                     print("请限制接入来源。安装器不修改防火墙。")
             else:
                 print("请先在管理中心的「服务器」生成邀请。下一步粘贴邀请时不会回显。")
-            print("群集权限：read 只读，standard 可修改授权业务，full 还允许进程控制、系统维护及永久删除备份。")
-            print("实际权限受本机和中心共同限制，不自动授予 Docker 或管理员权限。")
-            level = ask("授权上限 [read]：") or "read"
+            if args.role == "agent":
+                print("只读权限 read 可查看 Docker 容器、统计和日志。标准权限 standard 可管理 Docker，可能获得整机控制权。")
+                print("完全权限 full 持续以 root 运行。系统服务需 sudo 确认，中心上限可进一步限制操作。")
+            else:
+                print("群集授权上限 read 只读、standard 标准、full 完全。中心本机权限在管理权限页单独调整。")
+            level = ask("Agent 本机权限 [read]：" if args.role == "agent" else "群集授权上限 [read]：") or "read"
             require(level in ("read", "standard", "full"), "授权选项无效，未安装。")
             subprocess.run(cmd + ["--level", level], stdin=tty, check=True)
 

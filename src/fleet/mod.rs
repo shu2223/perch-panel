@@ -178,7 +178,7 @@ pub(crate) async fn execute(app: &App, level: Level, call: &Call) -> Result<Repl
         .scope(
             true,
             REMOTE.scope(
-                true,
+                level,
                 operation
                     .layer(DefaultBodyLimit::max(4096))
                     .with_state(app.clone())
@@ -224,9 +224,14 @@ pub(crate) fn search_url() -> String {
         .try_with(|v| format!("{}/search", v.1))
         .unwrap_or_else(|_| crate::fleet_demo::local("/search"))
 }
-tokio::task_local! {static REMOTE: bool;}
+tokio::task_local! {static REMOTE: Level;}
 pub(crate) fn remote() -> bool {
-    REMOTE.try_with(|v| *v).unwrap_or(false)
+    REMOTE.try_with(|_| ()).is_ok()
+}
+pub(crate) fn full_agent_request() -> bool {
+    REMOTE.try_with(|v| *v == Level::Full).unwrap_or(false)
+        && env::var_os("PERCH_AGENT_SYSTEM").is_some()
+        && crate::access::root()
 }
 tokio::task_local! {pub(crate) static MANAGED: bool;}
 pub(crate) fn managed() -> bool {
@@ -324,8 +329,36 @@ pub(crate) fn command(arg: &str) -> Result<()> {
     }
 }
 
+static LAST_ACTIVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+async fn install_check(app: App) {
+    let dir = std::path::Path::new("/run/perch-agent");
+    for _ in 0..45 {
+        let mut status = wire::agent_status(&app);
+        status["connected"] =
+            json!(now().saturating_sub(LAST_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)) < 8);
+        status["pid"] = json!(std::process::id());
+        let tmp = dir.join(format!(".check-{}", rand::random::<u64>()));
+        if std::fs::write(&tmp, status.to_string()).is_ok() {
+            let _ = std::fs::rename(tmp, dir.join("check.json"));
+        }
+        if status["connected"] == true && status["host_ready"] == true && status["sampled"] == true
+        {
+            break;
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+}
 pub(crate) async fn serve(app: App) -> Result<()> {
-    let shared = Arc::new(Mutex::new(Store::open()?));
+    let store = Store::open()?;
+    if env::var_os("PERCH_AGENT_SYSTEM").is_some() {
+        ensure!(
+            (store.level == Level::Full) == crate::access::root(),
+            "Agent 档位与 Linux 运行身份不符"
+        );
+        tokio::spawn(install_check(app.clone()));
+    }
+    let shared = Arc::new(Mutex::new(store));
     tokio::spawn(history::sample(shared.clone(), app.clone()));
     let mut agent = tokio::spawn(wire::run(shared.clone(), app.clone()));
     loop {

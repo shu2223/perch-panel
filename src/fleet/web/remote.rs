@@ -37,6 +37,7 @@ fn rebuild(
     current: &str,
     out: &mut String,
     depth: usize,
+    read_only: bool,
 ) -> Result<()> {
     ensure!(
         depth < 80 && out.len() < 32 * 1024 * 1024,
@@ -112,7 +113,13 @@ fn rebuild(
             | "mark"
             | "datalist"
     );
-    if !allowed {
+    if !allowed
+        || (read_only
+            && tag == "form"
+            && el
+                .attr("method")
+                .is_some_and(|m| m.eq_ignore_ascii_case("post")))
+    {
         return Ok(());
     }
     let mut attrs = String::new();
@@ -207,7 +214,7 @@ fn rebuild(
         if let Some(t) = node.value().as_text() {
             escape(out, t)
         } else if let Some(child) = ElementRef::wrap(node) {
-            rebuild(child, prefix, current, out, depth + 1)?;
+            rebuild(child, prefix, current, out, depth + 1, read_only)?;
         }
     }
     out.push_str("</");
@@ -216,7 +223,12 @@ fn rebuild(
     Ok(())
 }
 
-fn document(bytes: &[u8], prefix: &str, current: &str) -> Result<(Html, Option<u8>)> {
+fn document(
+    bytes: &[u8],
+    prefix: &str,
+    current: &str,
+    read_only: bool,
+) -> Result<(Html, Option<u8>)> {
     let doc = scraper::Html::parse_document(std::str::from_utf8(bytes)?);
     let main = doc
         .select(&Selector::parse("main#workspace").unwrap())
@@ -224,7 +236,7 @@ fn document(bytes: &[u8], prefix: &str, current: &str) -> Result<(Html, Option<u
         .context("缺少主机正文")?;
     let mut out = String::new();
     for el in main.child_elements() {
-        rebuild(el, prefix, current, &mut out, 0)?;
+        rebuild(el, prefix, current, &mut out, 0, read_only)?;
     }
     let refresh = doc
         .select(&Selector::parse("head meta[http-equiv=refresh]").unwrap())
@@ -356,7 +368,7 @@ async fn handle(app: &App, f: &Fleet, req: Request) -> Result<Response> {
             let bytes = B64.decode(r["body64"].as_str().context("响应过大，请复查任务记录")?)?;
             let kind = text(r, "content_type");
             if r["attachment"] != true && kind.starts_with("text/html") {
-                let (markup, interval) = document(&bytes, &prefix, &path)?;
+                let (markup, interval) = document(&bytes, &prefix, &path, n["level"] == "read")?;
                 if !sending && status.is_success() {
                     refresh = interval;
                 }
@@ -382,7 +394,11 @@ async fn handle(app: &App, f: &Fleet, req: Request) -> Result<Response> {
         }
     };
     let nav = crate::navigation::agent_tree(&prefix, &path);
-    let content = html! {(heading)div.remote-document{(body)}};
+    let content = html! {(heading)
+    @if active && n["level"]=="read" && path.starts_with("/docker") {
+        p.muted{"只读权限 · 可查看容器、资源统计和日志。管理容器需要目标机和中心都允许标准或更高权限。"}
+    }
+    div.remote-document{(body)}};
     Ok(SELECTED
         .scope((name.to_owned(), prefix), async move {
             (
@@ -416,6 +432,8 @@ async fn history_page(app: &App, f: &Fleet, n: &Value, after: i64) -> Result<Htm
         section.panel.live-panel{
             h2{"主机公钥"}code{(id)}
             p{"中心上限 "(text(n,"policy"))" · 当前 "(grant(n))" · "(text(info,"hostname"))" "(text(info,"os"))" "(text(info,"version"))}
+            p.warn{"标准权限可管理 Docker，可能取得整机控制权。完全权限持续以 root 运行。修改中心上限不会更改本机身份。"}
+            (agent_access(n))
             @if !info["update"].is_null(){p{"更新状态"}pre{(info["update"].to_string())}}
             a.control href="/fleet/servers"{"权限与接入"}
         }
@@ -428,4 +446,25 @@ async fn history_page(app: &App, f: &Fleet, n: &Value, after: i64) -> Result<Htm
         }
         @if list.len()==1024{a.control href=(format!("{link}?after={}",list[1023]["ts"])){"下一页"}}
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_page_retains_log_links_and_filters_but_omits_write_forms() {
+        let page = br#"<main id="workspace"><a href="/docker/c/demo?tab=logs">logs</a>
+            <form method="get"><button>filter</button></form>
+            <form action="/docker/new" method="POST"><button>deploy</button></form></main>"#;
+        let render = |read| {
+            document(page, "/nodes/demo", "/docker", read)
+                .unwrap()
+                .0
+                .into_string()
+        };
+        let reader = render(true);
+        assert!(reader.contains("/nodes/demo/docker/c/demo?tab=logs") && reader.contains("filter"));
+        assert!(!reader.contains("deploy") && render(false).contains("deploy"));
+    }
 }

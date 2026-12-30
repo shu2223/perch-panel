@@ -150,7 +150,22 @@ pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Respon
     } else if !public && !app.demo() && !app.gate.signed_in(req.headers()) {
         Redirect::to("/login").into_response()
     } else if req.method() == axum::http::Method::POST
-        && !matches!(path, "/login" | "/logout" | "/theme" | "/system/panel")
+        && app.node.ops.access.read_only()
+        && !matches!(
+            path,
+            "/login" | "/logout" | "/theme" | "/center/access" | "/api/fleet" | "/fleet/action"
+        )
+        && !path.starts_with("/nodes/")
+        && !path.starts_with("/fleet/send/")
+    {
+        (StatusCode::FORBIDDEN,crate::ui::page(app.demo(),"server","只读权限",false,maud::html!{
+            h1{"管理中心处于只读模式"}p{"此次操作未执行。"}a.control href="/center/access"{"调整管理权限"}
+        })).into_response()
+    } else if req.method() == axum::http::Method::POST
+        && !matches!(
+            path,
+            "/login" | "/logout" | "/theme" | "/system/panel" | "/center/access"
+        )
     {
         if let Some(_guard) = app.node.control.activity() {
             LIGHT.scope(light(req.headers()), next.run(req)).await

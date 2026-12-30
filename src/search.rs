@@ -195,6 +195,20 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
             ],
         },
     ];
+    groups[0].entries.push((
+        "/system/services/history",
+        "故障历史",
+        "复查已处理的系统服务故障",
+        "系统服务失败 归档 已忽略 日志 清除",
+    ));
+    if crate::fleet_demo::center() {
+        groups[0].entries.push((
+            "/center/access",
+            "管理中心主机权限",
+            "查看当前身份并调整权限",
+            "提权 降权 root 只读 标准 完全权限 管理权限 授权",
+        ));
+    }
     if crate::fleet::managed() && crate::fleet_demo::center() {
         groups[0].entries.push((
             "/fleet/updates",
@@ -465,7 +479,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(urls.len(), 21);
+        assert_eq!(urls.len(), 23);
+        assert!(urls.contains("/center/access") && urls.contains("/system/services/history"));
         let results = local_results(&host, &["网站打不开"])
             .into_iter()
             .map(|m| m.into_string())
@@ -519,7 +534,7 @@ mod tests {
             hostname: "Ubuntu-SG".into(),
             ..Default::default()
         };
-        assert_eq!(local_results(&h, &[]).len(), 21);
+        assert_eq!(local_results(&h, &[]).len(), 23);
         assert!(
             local_results(&h, &["systemd"])
                 .remove(0)
@@ -534,6 +549,8 @@ mod tests {
                 .into_string()
         };
         assert!(first(&["系统维护"]).contains("/system/maintenance"));
+        assert!(first(&["提权"]).contains("/center/access"));
+        assert!(first(&["归档"]).contains("/system/services/history"));
         assert!(first(&["登录与安全"]).contains("/system/access"));
         assert!(first(&["ubuntu-sg"]).contains("Ubuntu-SG"));
         assert!(first(&["docker", "内存"]).contains("/#docker-memory"));

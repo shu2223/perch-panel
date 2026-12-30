@@ -260,6 +260,34 @@ fn exchange(db: &mut Store, h: &Hello, poll: Poll) -> Result<Answer> {
         replica: (standby && poll.revision != dir.revision).then(|| dir.clone()),
     })
 }
+pub(super) fn agent_status(app: &App) -> Value {
+    let history = app.node.history.read().unwrap();
+    let docker = if let Some(sample) = history.latest(now()) {
+        format!(
+            "已读取 {} 个容器，{} 个运行中。已采样 {} 个，其中 {} 个缺少统计。",
+            sample.counts.total,
+            sample.counts.running,
+            sample.entries.len(),
+            sample
+                .entries
+                .iter()
+                .filter(|entry| entry.issue.is_some())
+                .count()
+        )
+    } else if let Some(issue) = history.error {
+        format!("容器数量未知。{}", issue.message())
+    } else {
+        "等待 Docker 采样，容器数量未知。".to_string()
+    };
+    #[cfg(target_os = "linux")]
+    let uid = Some(rustix::process::geteuid().as_raw());
+    #[cfg(not(target_os = "linux"))]
+    let uid: Option<u32> = None;
+    json!({"uid":uid,"docker":docker,"sampled":history.error.is_some() || !history.samples.is_empty(),
+           "host_ready":app.node.reading.read().unwrap().host.ready,
+           "managed":env::var_os("PERCH_AGENT_SYSTEM").is_some()})
+}
+
 pub(super) fn info(app: &App) -> Value {
     let view = app.node.reading.read().unwrap();
     let h = &view.host;
@@ -318,6 +346,8 @@ async fn connect(shared: &Shared, app: &App, ep: &Endpoint) -> Result<()> {
             )
         };
         let mut data = info(app);
+        data["agent"] = agent_status(app);
+        data["agent"]["local"] = json!(shared.lock().unwrap().level);
         data["busy"] = json!(running.is_some() || app.node.jobs.busy());
         data["update"] = update::status();
         data["platform"] = update::platform().into();
@@ -395,6 +425,9 @@ async fn connect(shared: &Shared, app: &App, ep: &Endpoint) -> Result<()> {
             std::process::exit(42)
         }
         if a.active {
+            if env::var_os("PERCH_AGENT_SYSTEM").is_some() {
+                super::LAST_ACTIVE.store(now(), std::sync::atomic::Ordering::Relaxed);
+            }
             update::healthy()?
         }
         if a.active

@@ -251,7 +251,7 @@ fn issues(f: &Fleet) -> Html {
         a.item href="/fleet/offline"{div.appname{b{"ubuntu-de-01"}small{"Agent 失联 · 无法获取实时用量"}}span.more{"检查连接"(icon("right"))}}
         @for (m,app) in MACHINES.iter().zip(f.0.iter()){
             @if app.node.ops.failed_status()==Some(true){
-                a.item href=(format!("{}/system/services?state=failed",m.prefix)){
+                a.item href=(format!("{}{}",m.prefix,app.node.ops.failed_url())){
                     div.appname{b{(m.name) @if m.prefix==MACHINES[0].prefix{" "span.role-tag{"管理中心"}}}small{"系统服务失败"}}
                     span.more{"查看服务"(icon("right"))}
                 }
@@ -268,6 +268,7 @@ async fn overview(State(f): State<Fleet>) -> Response {
         0,
         html! {
             div.row.title{h1{"群集概览"} a.control href="/fleet"{(icon("refresh"))"刷新"}}
+            (crate::access::badge(f.0[0].node.ops.access.level()))
             div.fleet-stats{
                 @for (label,n,url) in [("已接入",f.0.len()+1,"/fleet/servers"),("在线",f.0.len(),"/fleet/servers?q=%E5%9C%A8%E7%BA%BF"),("离线",1,"/fleet/offline"),("服务异常主机",failed,"/fleet/alerts")]{
                     a href=(url){span{(label)}b{(n)}}

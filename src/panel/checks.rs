@@ -122,7 +122,12 @@ fn system_services(app: &App) -> Check {
             "/system/availability",
         );
     }
-    let (mark, detail, link) = match app.node.ops.failed_status() {
+    let (mark, detail, link) = match app.node.ops.notification_status() {
+        Some(true) if app.node.ops.failed_status() == Some(false) => (
+            Review,
+            "本次提醒已忽略。系统仍有失败记录，可在故障历史中复查。",
+            "/system/services/history",
+        ),
         Some(true) => (
             Issue,
             "检测到失败的系统服务，打开列表查看日志。",
@@ -142,13 +147,34 @@ fn system_services(app: &App) -> Check {
     row("系统服务", mark, detail, link)
 }
 fn permissions(app: &App) -> Check {
+    if crate::fleet_demo::center() {
+        match app.node.ops.access.level() {
+            crate::fleet::Level::Read => {
+                return row(
+                    "服务与进程权限",
+                    Optional,
+                    "只读权限，已暂停本机写操作。",
+                    "/center/access",
+                );
+            }
+            crate::fleet::Level::Full => {
+                return row(
+                    "服务与进程权限",
+                    Review,
+                    "完全权限 · root。面板失陷可能导致整台服务器失陷。",
+                    "/center/access",
+                );
+            }
+            crate::fleet::Level::Standard => {}
+        }
+    }
     let (services, names) = app.node.ops.authorized_counts();
     if services == 0 && names == 0 {
         return row(
             "服务与进程权限",
             Optional,
-            "当前只读。需要启停服务或结束进程时再配置允许名单。",
-            "/system/services",
+            "未配置服务和进程操作允许名单。可在管理权限中核对本机身份。",
+            "/center/access",
         );
     }
     row(
@@ -352,6 +378,20 @@ fn containers(history: &crate::History, now: u64) -> Check {
             name,
             Review,
             format!("容器列表读取超时。{last}系统将自动重试，主机管理仍可使用。"),
+            link,
+        );
+    }
+    if let Some(issue @ (ListIssue::Denied | ListIssue::Stopped | ListIssue::Missing)) =
+        history.error
+    {
+        return row(
+            name,
+            if issue == ListIssue::Missing {
+                Optional
+            } else {
+                Review
+            },
+            format!("容器数量未知。{}", issue.message()),
             link,
         );
     }

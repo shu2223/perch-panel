@@ -31,6 +31,14 @@ def check(port):
         visit("/")
         assert page.locator("h1").inner_text().startswith("主机概览")
         assert page.locator(".host-identity .role-tag").inner_text() == "管理中心"
+        assert "标准权限" in page.locator("header .access-link").inner_text()
+        page.locator("header .access-link").click()
+        for level in ("完全权限", "只读权限", "标准权限"):
+            form = page.locator("form.access-option").filter(has_text=level)
+            form.get_by_role("checkbox").check()
+            form.get_by_role("button").click()
+            assert level in page.locator("header .access-link").inner_text()
+        visit("/")
         assert page.locator("aside.rail a").count() == 8
         page.locator(".scenario").click()
         assert page.url == base + "/fleet"
@@ -38,8 +46,15 @@ def check(port):
         assert page.url == base + "/fleet"
         assert page.locator("a.node-line").count() == 4
         page.locator(".fleet-section a.item").filter(has_text="系统服务失败").click()
-        assert "/nodes/sg/system/services?state=failed" in page.url
-        page.locator('main a[href$="/system/demo-web.service"]').first.click()
+        assert page.url.endswith("/nodes/sg/system/services/system/demo-web.service")
+        assert "无法连接上游" in page.locator(".incident").inner_text()
+        page.get_by_role("button", name="忽略本次提醒").click()
+        assert "本次已忽略" in page.locator(".incident").inner_text()
+        visit("/fleet/alerts")
+        assert "系统服务失败" not in page.locator("main").inner_text()
+        visit("/nodes/sg/system/services/system/demo-web.service")
+        page.get_by_role("button", name="恢复本次提醒").click()
+        assert "本次已忽略" not in page.locator(".incident").inner_text()
         page.locator('main a[href$="/demo-web.service/restart"]').first.click()
         page.locator('main button[name="confirm"]').click()
         assert "HTTP 200" in page.locator("main").inner_text()
@@ -99,7 +114,8 @@ def check(port):
                 page.get_by_role("button", name="切换浅色").click()
             for width in (1440, 390):
                 page.set_viewport_size({"width": width, "height": 900})
-                for path in HOST_PAGES + FLEET_PAGES + ["/nodes/jp/", "/nodes/jp/system/checks", "/nodes/sg/system/panel"]:
+                for path in HOST_PAGES + FLEET_PAGES + ["/center/access", "/system/services/history",
+                                                         "/nodes/jp/", "/nodes/jp/system/checks", "/nodes/sg/system/panel"]:
                     visit(path)
                     assert (page.locator("html.light").count() == 1) == (theme == "light")
                     if page.evaluate("document.documentElement.scrollWidth > innerWidth"):

@@ -55,7 +55,12 @@ pub async fn location(
                 {
                     return crate::fleet_demo::agent_settings(req.method());
                 }
-                crate::fleet::MANAGED.scope(enabled, next.run(req)).await
+                crate::access::CURRENT
+                    .scope(
+                        app.node.ops.access.level(),
+                        crate::fleet::MANAGED.scope(enabled, next.run(req)),
+                    )
+                    .await
             }),
         )
         .await

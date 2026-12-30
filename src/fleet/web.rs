@@ -143,18 +143,18 @@ fn tags(n: &Value) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
-fn alerts(nodes: &[&Value]) -> Html {
+fn alerts(app: &App, nodes: &[&Value]) -> Html {
     html! {
         @for &n in nodes {
             @if n["online"]!=true{
                 a.item href=(host(n)){b{(text(n,"name"))}span.lost{"Agent 失联 · 检查连接"}}
             }@else if n["info"]["failed_services"]==true{
-                a.item href=(if n["center"]==true{"/system/services?state=failed".into()}else{format!("{}system/services?state=failed",host(n))}){b{(text(n,"name"))}span.lost{"系统服务失败 · 查看服务"}}
+                a.item href=(if n["center"]==true{app.node.ops.failed_url()}else{format!("{}system/services?state=failed",host(n))}){b{(text(n,"name"))}span.lost{"系统服务失败 · 查看服务"}}
             }
         }
         @let unknown=nodes.iter().filter(|n|n["online"]==true && !n["info"]["failed_services"].is_boolean()).count();
         @if unknown>0{p.muted{(unknown)" 台在线主机尚无有效服务检查结果。"}}
-        @if nodes.iter().all(|n|n["online"]==true && n["info"]["failed_services"]!=true){p{"当前没有已报告的离线或服务失败。"}}
+        @if nodes.iter().all(|n|n["online"]==true && n["info"]["failed_services"]!=true){p{"当前没有待处理的离线或服务告警。"}}
     }
 }
 type Params = HashMap<String, String>;
@@ -195,13 +195,13 @@ async fn render(app: &App, f: &Fleet, path: &str, params: &Params) -> Result<Res
             }
             div.row{h2{"服务器状态"}a.control href="/fleet/servers"{"接入与管理"}}
             (roster(&nodes,""))
-            h2{"需要处理"}(alerts(&nodes))
+            h2{"需要处理"}(alerts(app,&nodes))
         },
         1 => {
             html! {form.os-filter method="get"{input name="q" value=(q) placeholder="主机名、分组、标签或状态";button.control{"查找"}}(roster(&nodes,q))(enrollment(all))}
         }
         2 => {
-            html! {p{"失联不代表业务已中断。请通过服务商控制台核对网络和 Agent 进程，重连后复查任务。"}(alerts(&nodes))}
+            html! {p{"失联不代表业务已中断。请通过服务商控制台核对网络和 Agent 进程，重连后复查任务。"}(alerts(app,&nodes))}
         }
         3 => jobs(app, f, &nodes).await?,
         _ => settings(app, f, &data, &nodes).await?,
@@ -210,6 +210,7 @@ async fn render(app: &App, f: &Fleet, path: &str, params: &Params) -> Result<Res
         i,
         html! {
             div.row.title{h1{(NAV[i].1)}a.control href=(path){(ui::icon("refresh"))"刷新"}}
+            @if matches!(i,0|1|4){(crate::access::badge(app.node.ops.access.level()))}
             @if all.len()>nodes.len(){a.item href="/fleet/servers#pending"{(all.len()-nodes.len())" 台待核对公钥"}}
             (body)
         },
@@ -218,7 +219,7 @@ async fn render(app: &App, f: &Fleet, path: &str, params: &Params) -> Result<Res
 
 fn levels(current: &str) -> Html {
     html! {select name="level" aria-label="授权上限"{
-        @for (key,label) in [("read","只读"),("standard","标准"),("full","完全管理")]{
+        @for (key,label) in [("read","只读权限"),("standard","标准权限"),("full","完全权限")]{
             option value=(key) selected[current==key]{(label)}
         }
     }}
@@ -228,10 +229,41 @@ fn grant(n: &Value) -> &'static str {
         return "未知";
     }
     match text(n, "level") {
-        "read" => "只读",
-        "standard" => "标准",
-        "full" => "完全管理",
+        "read" => "只读权限",
+        "standard" => "标准权限",
+        "full" if n["info"]["agent"]["uid"] == 0 => "完全权限 · root",
+        "full" if n["center"] == true => "完全授权上限",
+        "full" if n["info"]["agent"]["uid"].is_u64() => "full 上限 · 普通账户",
+        "full" => "full 上限 · 未确认 root 权限",
         _ => "未知",
+    }
+}
+fn agent_access(n: &Value) -> Html {
+    let a = &n["info"]["agent"];
+    html! {
+        @if n["online"]==true {
+            @if let Some(uid)=a["uid"].as_u64() {
+                p{"本机档位 "(text(a,"local"))" · UID "(uid)" · Docker " (text(a,"docker"))}
+                @if text(a,"local")=="full" && uid!=0 {
+                    p.warn{"当前仅有 full 授权上限，Agent 仍为普通账户。请在目标机完成权限迁移。"}
+                }
+                @if uid==0 && text(n,"level")!="full" {
+                    p.warn{"中心已限制操作，Agent 仍以 root 运行。需要降权时请在目标机切换本机档位。"}
+                }
+            } @else { p.warn{"旧版 Agent 未上报运行身份和 Docker 检查结果，需在目标机核验。"} }
+        }
+        details {
+            summary{"在目标机切换权限或修复旧版安装"}
+            p{"在已核验的新版 Linux 安装包目录操作。请先备份、等待任务结束，核对主机和公钥。切换会短暂断线，保留配对。"}
+            p{"将示例的 read 换成所需档位。只读输入 READ，标准输入 STANDARD，完全权限输入 ROOT。确认两端公钥一致后输入 MATCH。"}
+            @if a["managed"]!=true {
+                p{"旧版用户服务需以原安装账户登录，先核对 systemctl --user status perch-fleet，再执行。"}
+                pre{"sudo /usr/bin/python3 -I ./agent-access.py read --user \"$(id -un)\""}
+            }
+            p{"新版系统服务已安装时使用下方命令。"}
+            pre{"sudo /usr/bin/python3 -I ./agent-access.py read"}
+            p{"完成后刷新，核对 UID、中心上限和 Docker 实测结果。降权无法撤销已经执行的操作。"}
+        }
     }
 }
 fn confirm(note: &str) -> Html {
@@ -254,7 +286,8 @@ fn enrollment(all: &[Value]) -> Html {
         }
         section.panel.live-panel{
             h2{"接入服务器"}
-            p{"先用只读查看状态。标准允许配置已授权业务，完全管理还允许进程控制、系统维护和永久删除备份。实际权限取中心与主机本地授权的交集。"}
+            p.warn{"标准权限可通过 Docker 取得整机控制权。完全权限会持续以 root 运行，需目标机管理员确认。"}
+            p{"只读权限可查看容器、统计和日志，日志可能含敏感信息。标准权限允许管理 Docker 与已授权业务。完全权限让 Agent 持续以 root 运行。中心与目标主机取较低授权。"}
             form.stack id="invite" method="post" action="/fleet/action"{
                 label{"主机名称" input name="name" required maxlength="128" placeholder="例如 东京应用服务器";}
                 label{"授权上限"(levels("read"))}
@@ -263,11 +296,13 @@ fn enrollment(all: &[Value]) -> Html {
         }
         section.panel.live-panel{
             h2{"Agent 权限与接入"}
+            p.warn{"标准权限访问 Docker 可能获得整机控制权。完全权限持续使用 root。保存中心上限不会切换目标机的 Linux 身份。"}
             p{"降低权限只影响后续操作。撤销会断开管理连接，保留远端业务，恢复接入需重新配对。"}
             @for n in all.iter().filter(|n|n["pending"]!=true && n["center"]!=true){
                 form.stack method="post" action="/fleet/action"{
                     strong{(text(n,"name"))" · 当前 "(grant(n))}code{(text(n,"id"))}
                     input type="hidden" name="id" value=(text(n,"id"));
+                    (agent_access(n))
                     label{"中心上限"(levels(text(n,"policy")))}
                     (confirm("已核对主机和本次变更的影响"))
                     div.buttons{button.control name="op" value="policy"{"保存上限"}button.control name="op" value="revoke"{"撤销接入"}}
@@ -436,7 +471,7 @@ async fn submit(app: App, f: Fleet, input: Vec<(String, String)>) -> Result<Resp
                 div.warn{"邀请含密钥，仅可使用一次，10 分钟有效。请私密传递，使用后清空剪贴板，切勿放进命令行参数。"}
                 section.panel.live-panel{
                     h2{"在目标服务器上安装 Agent"}
-                    p{"用独立普通用户运行随包安装器，按提示粘贴下方整行内容。默认只读，需要更高权限时在目标机单独授权。"}
+                    p{"在目标机用普通用户运行已核验安装包中的命令，按提示通过 sudo 确认系统服务和权限，再粘贴邀请。默认只读。"}
                     pre{"python3 fleet-install.py agent --level "(field("level"))}
                     textarea readonly rows="6" aria-label="一次性邀请"{(v.to_string())}
                     p{"保留安装器返回的完整公钥，返回服务器列表逐字核对后再批准。"}
@@ -576,7 +611,7 @@ async fn settings(app: &App, f: &Fleet, data: &Value, nodes: &[&Value]) -> Resul
         section.panel.live-panel{
             h2{"紧急恢复"}
             div.warn{"必须先在服务商控制台关闭并隔离旧中心。无法确认隔离时禁止接管，否则两个中心可能同时下发任务。"}
-            p{"确认备用机已同步后，在备用机执行 systemctl --user stop perch-fleet。使用原服务账户和环境运行 perch-panel --fleet-takeover-fenced，通过标准输入提供恢复凭据。仅在成功后执行 systemctl --user start perch-fleet，再核对新任期、主机与任务。"}
+            p{"确认备用机已同步后，停止对应服务。新版 Agent 使用 sudo systemctl stop perch-agent，旧版用户服务使用 systemctl --user stop perch-fleet。使用原服务账户和环境运行 perch-panel --fleet-takeover-fenced，通过标准输入提供恢复凭据。仅在成功后启动原服务，再核对新任期、主机与任务。"}
             p{"保持旧中心隔离，在旧机停止服务后运行 perch-panel --fleet-follow，使用其本地恢复凭据降级，再恢复连接。没有旧机凭据时保持隔离，通过全新身份重新接入。不要在网页中输入恢复凭据。"}
         }
     })

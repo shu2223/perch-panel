@@ -1,3 +1,4 @@
+mod access;
 mod auth;
 mod charts;
 mod container_history;
@@ -228,7 +229,11 @@ async fn login_page(State(app): State<App>) -> Response {
     if app.demo() {
         Redirect::to("/").into_response()
     } else {
-        ui::login("").into_response()
+        let mut response = ui::login("").into_response();
+        response
+            .headers_mut()
+            .insert("x-perch-access-protocol", "1".parse().unwrap());
+        response
     }
 }
 fn asset(kind: &'static str, data: impl IntoResponse) -> impl IntoResponse {
@@ -294,6 +299,7 @@ fn router_with(app: App, fleet: Option<fleet::Fleet>) -> Router {
             get(async || asset("font/ttf", include_bytes!("fonts/Plex.ttf").as_slice())),
         )
         .merge(k8s::routes())
+        .merge(access::routes())
         .merge(panel::routes())
         .merge(auth::routes())
         .layer(DefaultBodyLimit::max(4096))

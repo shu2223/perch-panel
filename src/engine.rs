@@ -59,7 +59,13 @@ fn owner_labels(id: &str, info: bollard::models::ContainerInspectResponse) -> Op
     })
 }
 
-const TIMED_OUT: &str = "Docker 响应超时。操作可能还在进行，请先刷新状态，再决定是否重试。";
+pub(crate) const DENIED: &str = "Docker 访问权限不足。请在目标主机核对 Agent 运行身份和接口授权。";
+pub(crate) const STOPPED: &str =
+    "Docker 接口未监听。请检查 docker.service 和 docker.socket 的运行状态。";
+pub(crate) const MISSING: &str =
+    "未检测到 Docker Engine。可能未安装或使用了其他套接字，默认检查 /var/run/docker.sock。";
+pub(crate) const TIMED_OUT: &str =
+    "Docker 响应超时。操作可能还在进行，请先刷新状态，再决定是否重试。";
 const LOG_LIMIT: usize = 64 * 1024;
 
 async fn bounded<T>(
@@ -72,7 +78,22 @@ async fn bounded<T>(
 }
 
 // Daemon errors can contain registry URLs with credentials, host paths, or CLI arguments.
-fn explain(error: Error) -> String {
+pub(crate) fn explain(error: Error) -> String {
+    #[cfg(unix)]
+    {
+        let mut cause: Option<&dyn std::error::Error> = Some(&error);
+        while let Some(e) = cause {
+            if let Some(io) = e.downcast_ref::<std::io::Error>() {
+                match io.kind() {
+                    std::io::ErrorKind::PermissionDenied => return DENIED.into(),
+                    std::io::ErrorKind::ConnectionRefused => return STOPPED.into(),
+                    std::io::ErrorKind::TimedOut => return TIMED_OUT.into(),
+                    _ => {}
+                }
+            }
+            cause = e.source();
+        }
+    }
     match error {
         Error::RequestTimeoutError => TIMED_OUT,
         Error::DockerResponseServerError { message, .. }
@@ -96,7 +117,16 @@ fn explain(error: Error) -> String {
         Error::DockerResponseServerError {
             status_code: 401 | 403,
             ..
-        } => "Docker 拒绝了请求，请检查访问权限。",
+        } => DENIED,
+        Error::DockerResponseServerError {
+            status_code: 504, ..
+        } => TIMED_OUT,
+        Error::DockerResponseServerError {
+            status_code: 503, ..
+        } if read_gateway() => STOPPED,
+        Error::DockerResponseServerError {
+            status_code: 502, ..
+        } if read_gateway() => MISSING,
         Error::DockerResponseServerError {
             status_code: 304, ..
         } => "容器已处于目标状态，请刷新。",
@@ -131,11 +161,39 @@ fn limits_match(host: &HostConfig, limits: ResourceLimits) -> bool {
         && host.memory.unwrap_or_default() == limits.bytes().unwrap_or_default()
         && host.cpu_quota.unwrap_or_default() <= 0
 }
+fn read_gateway() -> bool {
+    std::env::var_os("PERCH_AGENT_SYSTEM").is_some()
+        && std::env::var("PERCH_FLEET_LEVEL").as_deref() == Ok("read")
+}
+
 impl Engine {
     pub async fn connect() -> Result<Self, String> {
         #[cfg(unix)]
-        let client =
-            Docker::connect_with_unix("/var/run/docker.sock", 30, bollard::API_DEFAULT_VERSION);
+        let client = {
+            let path = if read_gateway() {
+                "/run/perch-agent-read.sock"
+            } else {
+                "/var/run/docker.sock"
+            };
+            if let Err(err) = std::fs::metadata(path) {
+                if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    return Err(DENIED.into());
+                }
+                if read_gateway() {
+                    return Err("Docker 只读接口不可用，请检查 perch-agent-read.socket。".into());
+                }
+                let detected = [
+                    "/usr/bin/dockerd",
+                    "/usr/local/bin/dockerd",
+                    "/lib/systemd/system/docker.service",
+                    "/etc/systemd/system/docker.service",
+                ]
+                .iter()
+                .any(|file| std::path::Path::new(file).exists());
+                return Err(if detected { STOPPED } else { MISSING }.into());
+            }
+            Docker::connect_with_unix(path, 30, bollard::API_DEFAULT_VERSION)
+        };
         #[cfg(windows)]
         let client = Docker::connect_with_named_pipe(
             "//./pipe/docker_engine",

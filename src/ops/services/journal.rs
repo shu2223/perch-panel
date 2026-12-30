@@ -148,7 +148,15 @@ async fn journal(
     }
     let previous = options.iter().any(|v| v == "--boot=-1");
     if let Some(sim) = &ops.preview {
-        let failed = sim.lock().unwrap().failures().is_some();
+        let (failed, started) = {
+            let sim = sim.lock().unwrap();
+            (
+                sim.failures().is_some(),
+                sim.units
+                    .iter()
+                    .any(|(_, u)| u.unit == "demo-web.service" && u.active == "active"),
+            )
+        };
         let mut lines = Vec::new();
         if options.iter().any(|o| o.contains(" UTC")) {
             return Ok(String::new());
@@ -163,7 +171,7 @@ async fn journal(
                 lines.push("10:14:33 systemd[1] demo-web.service: Failed with result 'exit-code'.");
             }
             if level == "all" {
-                if !failed && (unit.is_empty() || unit == "demo-web.service") {
+                if started && (unit.is_empty() || unit == "demo-web.service") {
                     lines.push("10:17:09 systemd[1] Started demo-web.service.");
                 }
                 lines.push("10:14:31 systemd 已读取服务配置");

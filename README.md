@@ -35,13 +35,17 @@
 **1. 在服务器上安装管理中心**
 
 ```bash
-curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.0/install.sh | bash
+curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.1/install.sh | bash
 ```
 
 向导下载并校验对应版本的安装包。只管理本机时，接入地址和权限均可按回车采用默认值。计划多机直连时，请填其他主机可达的本机私网或 VPN 地址。核对配置后输入 `INSTALL`。群集默认只读，网页管理员仍保留中心本机的管理权限。
 
 > [!IMPORTANT]
-> 管理网页只监听服务器的 `127.0.0.1:8787`。安装器不会开放防火墙、授予 sudo 或启用 Docker 权限。检测到已有安装时，向导会退出，原有服务和配置保持不变。可先[查看脚本](install.sh)，或使用[离线安装、升级和卸载指南](deploy/快速安装.md)。
+> 管理网页只监听服务器的 `127.0.0.1:8787`。管理中心安装器不会开放防火墙、授予 sudo 或启用 Docker 权限。检测到已有安装时，向导会退出，原有服务和配置保持不变。可先[查看脚本](install.sh)，或使用[离线安装、升级和卸载指南](deploy/快速安装.md)。
+
+**v0.22.1 Agent** 在目标机由管理员确认后安装系统服务。只读权限可查看容器、统计和日志。标准权限可管理 Docker，具有取得整机控制权的能力。完全权限持续以 root 运行。旧版 full 不会静默提权，参阅[Agent 权限和旧版迁移](deploy/快速安装.md#agent-权限和旧版迁移)。
+
+在管理中心可从主机名旁的「管理权限」切换只读、标准或完全权限。完全权限会让面板持续以 root 运行，需服务器管理员授权。首页服务告警可查看日志、忽略本次或归档并清除失败标记。详见[权限切换与故障处理](deploy/快速安装.md#调整管理中心主机权限)。
 
 **2. 在自己的电脑上新开终端，建立访问通道**
 
@@ -88,10 +92,10 @@ flowchart LR
 
 1. 在中心打开「群集概览 → 服务器」，生成有效期 10 分钟的一次性邀请。
 2. 确认 Agent 能访问中心的接入地址。中心安装时使用回环地址的，请先[建立私密接入通道](deploy/快速安装.md#增加第二台服务器)。
-3. 在**新服务器**上执行以下命令，按提示选择授权上限并私密粘贴邀请。
+3. 在**新服务器**上执行以下命令，确认目标机上的权限档位和 sudo 安装提示，私密粘贴邀请。
 
 ```bash
-curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.0/install.sh | bash -s -- agent
+curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.1/install.sh | bash -s -- agent
 ```
 
 回到中心核对安装器返回的完整公钥，批准后确认主机在线。默认只读，实际可用权限由中心和目标机共同限制。
@@ -100,7 +104,7 @@ curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.0/inst
 
 | 目标 | 入口 |
 | --- | --- |
-| 服务器下载 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/tag/v0.22.0) |
+| 服务器下载 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/tag/v0.22.1) |
 | 安装与维护 | [一键安装、升级、卸载、常见问题](deploy/快速安装.md) · [单机安装与日常管理](deploy/使用说明.md) |
 | 管理多机 | [权限与监控](docs/fleet/整合使用与验收.md) · [备用中心与故障恢复](docs/fleet/运行与交接.md) · [API 与命令行](docs/fleet/接口契约.md) |
 | 参与开发 | [源码运行与测试](docs/功能与开发.md#参与开发) · [产品路线](docs/长期目标.md) · [反馈问题](https://github.com/shu2223/perch-panel/issues) |

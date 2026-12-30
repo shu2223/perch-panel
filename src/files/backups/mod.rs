@@ -61,6 +61,10 @@ pub(crate) fn start(app: &App) {
     tokio::spawn(async move {
         let mut failed = false;
         loop {
+            if app.node.ops.access.read_only() {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                continue;
+            }
             match work(&app, |files, vault| {
                 schedule::tick(files, vault, unix_seconds())
             })

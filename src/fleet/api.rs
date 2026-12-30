@@ -116,6 +116,26 @@ fn targets(s: &State, ids: &[String]) -> Result<()> {
     Ok(())
 }
 pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value> {
+    if crate::access::root() && std::env::var_os("PERCH_CENTER_SYSTEM").is_some() {
+        ensure!(
+            !matches!(op, Op::Migrate { .. }),
+            "请先将本机降为标准权限，再移交管理中心"
+        );
+    }
+    if app.node.ops.access.read_only() {
+        ensure!(
+            matches!(
+                op,
+                Op::List
+                    | Op::Receipts
+                    | Op::Storage
+                    | Op::History { .. }
+                    | Op::Audit
+                    | Op::Batch { .. }
+            ),
+            "管理中心处于只读模式"
+        );
+    }
     if let Op::Migrate { id, confirm } = op {
         ensure!(confirm, "请确认管理权交接");
         return leadership::migrate(shared, id).await;
@@ -370,7 +390,11 @@ pub(super) async fn dispatch(
         let s = &db.state;
         ensure!(s.primary() && s.transfer.is_none(), "非活动中心");
         let local = id == s.id;
-        let local_level = db.level.min(s.directory.members[&s.id].level);
+        let local_level = if app.node.ops.access.read_only() {
+            Level::Read
+        } else {
+            db.level.min(s.directory.members[&s.id].level)
+        };
         let legacy = (!local && call.is_none())
             .then(|| db.online.get(id).map(|l| l.session.clone()))
             .flatten();
