@@ -9,6 +9,7 @@ pub(super) fn render(app: &App, content: Markup) -> Response {
         html! {
             div.row.title{h1{"面板管理"}a.control href="/system/panel"{(icon("refresh"))"刷新"}}
 
+            @if crate::fleet::managed(){a.item href="/fleet/updates"{b{"更新中心"}span{"管理中心与所有 Agent →"}}}
             (content)
         },
     )
@@ -60,6 +61,7 @@ pub(super) fn overview(
                 }
             }
             section.panel.os-panel{
+                @if crate::fleet::managed(){h2{"管理中心更新"}p{"请从更新中心检查稳定版、安排更新和查看回退结果。"}}@else{
                 h2{"可用版本"}
                 @match &status{
                     Ok(c)=>{
@@ -70,6 +72,7 @@ pub(super) fn overview(
                         (option(c,Choice::Rollback))
                     }
                     Err(msg)=>{p{(msg)}p.muted{"请使用可信安装包。升级前核对摘要，备份配置，并保留服务商控制台或 SSH 入口。"}}
+                }
                 }
             }
         }

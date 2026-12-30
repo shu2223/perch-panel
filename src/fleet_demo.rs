@@ -181,6 +181,13 @@ pub fn routes(root: Router, center: App) -> Router {
         .route("/fleet/alerts", get(alerts))
         .route("/fleet/jobs", get(jobs))
         .route("/fleet/settings", get(settings))
+        .route("/fleet/updates",get(||async{page(5,html!{
+            h1{"更新中心"}div.warn{"演示数据 · 不检查网络、不下载或切换程序。"}
+            h2{"稳定版 · 示例"}p{"检查签名及版本后，先更新管理中心，再逐台验证 Agent。面板重启时需要重新登录。"}
+            @for (n,s) in [("ubuntu-sg-01 · 管理中心","可更新"),("ubuntu-jp-01","可更新"),("ubuntu-us-01","已是最新版本"),("ubuntu-de-01","离线 · 不补执行")] {
+                div.item{b{(n)}span{(s)}}
+            }
+        })}))
         .route("/fleet/offline", get(offline))
         .layer(middleware::from_fn_with_state(center, auth::protect))
         .with_state(Fleet(Arc::new(hosts)));
@@ -192,6 +199,7 @@ pub(crate) const NAV: &[(&str, &str, &str)] = &[
     ("/fleet/alerts", "告警中心", "network"),
     ("/fleet/jobs", "任务记录", "history"),
     ("/fleet/settings", "管理中心设置", "lock"),
+    ("/fleet/updates", "更新中心", "refresh"),
 ];
 fn page(index: usize, content: Html) -> Response {
     let (url, title, _) = NAV[index];

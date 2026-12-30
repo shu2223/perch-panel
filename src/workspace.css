@@ -416,3 +416,22 @@ body .failure{border-left-color:var(--bad);color:var(--bad);background:color-mix
  .live-target strong{width:100%}
  .live-panel .buttons{flex-wrap:wrap}
 }
+
+.updates{max-width:950px;overflow-wrap:anywhere}
+.updates h2{margin:26px 0 10px}
+.updates>.row h2{margin:0}
+.updates .row,.updates .buttons{flex-wrap:wrap;gap:12px}
+.updates p,.updates .warn{line-height:1.75}
+.updates .stack,.updates details{margin:14px 0}
+.updates .release-notes{white-space:pre-wrap}
+.updates small{display:block;color:var(--muted);font-weight:400}
+.update-host,.update-event{display:grid;grid-template-columns:auto minmax(0,1fr) 90px minmax(140px,30%);align-items:center;gap:12px;padding:13px 0;border-top:1px solid var(--line)}
+.update-host:has(:enabled){cursor:pointer}
+.update-host:has(:checked){background:var(--hover)}
+.update-host input[type=checkbox]{width:16px;height:16px}
+.update-event{grid-template-columns:160px 1fr}
+@media(max-width:700px){
+ .update-host{grid-template-columns:18px minmax(0,1fr) auto}
+ .update-host>span:last-child{grid-column:2/-1}
+ .update-event{grid-template-columns:1fr;gap:4px}
+}

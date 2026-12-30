@@ -402,12 +402,23 @@ async fn connect(shared: &Shared, app: &App, ep: &Endpoint) -> Result<()> {
         {
             ensure!(running.is_none(), "有未结束的操作");
             if job.call.path == update::UPDATE {
+                let _exclusive = app
+                    .node
+                    .control
+                    .changes
+                    .try_write()
+                    .context("存在活动任务")?;
+                ensure!(!app.node.jobs.busy(), "存在部署任务");
                 timeout(
                     Duration::from_secs(150),
                     update::receive(&mut stream, shared, &job, level),
                 )
                 .await??;
                 receipt = Some((job.id, json!({"status":202,"stage":"staged"})));
+                app.node
+                    .control
+                    .restarting
+                    .store(true, std::sync::atomic::Ordering::Release);
                 restarting = true;
                 continue;
             }

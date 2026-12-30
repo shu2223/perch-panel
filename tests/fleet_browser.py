@@ -98,7 +98,7 @@ def check(root, stack):
         retention.locator("button").click()
         assert a.api("storage")["days"] == 3
         print("batch, labels, storage limits OK")
-        for url in ("/fleet", "/fleet/servers", "/fleet/jobs", "/fleet/alerts", "/fleet/settings",
+        for url in ("/fleet", "/fleet/servers", "/fleet/jobs", "/fleet/alerts", "/fleet/settings", "/fleet/updates",
                     prefix[len(a.origin):] + "/system/checks", prefix[len(a.origin):] + "/"):
             assert page.goto(a.origin + url).status == 200, url
             for width in (1440, 390, 320):

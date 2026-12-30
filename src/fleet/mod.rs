@@ -249,8 +249,10 @@ impl Fleet {
 }
 mod history;
 mod leadership;
+mod rollout;
 mod store;
 mod update;
+pub(crate) use web::notice as update_notice;
 mod wire;
 use crate::host::unix_seconds as now;
 use serde_json::{Value, json};
@@ -283,6 +285,17 @@ async fn active_center(
             return axum::http::StatusCode::CONFLICT.into_response();
         }
     }
+    if req.method() == axum::http::Method::POST
+        && req.uri().path() != "/login"
+        && env::var_os("PERCH_FLEET_TRIAL").is_some()
+        && update::status()["trial"] != 0
+    {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "中心试运行中，请等待启动验证完成后再操作",
+        )
+            .into_response();
+    }
     next.run(req).await
 }
 
@@ -296,6 +309,10 @@ pub(crate) fn command(arg: &str) -> Result<()> {
             ensure!(args.next().is_none(), "多余参数");
             db.history.set(days, mib)?;
             println!("{}", db.history.stats()?);
+            Ok(())
+        }
+        "--fleet-publisher" => {
+            println!("{}", B64.encode(update::feed::key()?));
             Ok(())
         }
         "--fleet-supervise" => update::supervise(),
@@ -322,9 +339,14 @@ pub(crate) async fn serve(app: App) -> Result<()> {
             let routes =
                 crate::router_with(app.clone(), Some(Fleet(shared.clone(), barrier.clone())))
                     .layer(axum::middleware::from_fn_with_state(
-                        (shared.clone(), barrier, epoch),
+                        (shared.clone(), barrier.clone(), epoch),
                         active_center,
                     ));
+            let manager = Fleet(shared.clone(), barrier);
+            let maintenance = async {
+                update::probe(app.port).await;
+                rollout::scheduler(manager, app.clone(), epoch).await;
+            };
             let watch = async {
                 while shared.lock().unwrap().state.primary() {
                     sleep(Duration::from_millis(150)).await
@@ -332,6 +354,7 @@ pub(crate) async fn serve(app: App) -> Result<()> {
             };
             tokio::select! {
                 r=axum::serve(listener,routes)=>r?,
+                _=maintenance=>bail!("更新调度意外退出"),
                 r=wire::listen(shared.clone(),tls)=>r?,
                 _=watch=>app.gate.end_term(),
                 r=&mut agent=>{r??;bail!("采集线程意外终止")}

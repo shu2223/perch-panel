@@ -52,7 +52,7 @@ pub(crate) struct Group<'a> {
 }
 
 pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
-    [
+    let mut groups = [
         Group {
             title: "主机与面板",
             entries: vec![
@@ -194,7 +194,16 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
                 ),
             ],
         },
-    ]
+    ];
+    if crate::fleet::managed() && crate::fleet_demo::center() {
+        groups[0].entries.push((
+            "/fleet/updates",
+            "更新中心",
+            "检查管理中心和 Agent 版本",
+            "一键升级 面板更新 回退 定时升级",
+        ));
+    }
+    groups
 }
 
 fn search_start() -> Html {

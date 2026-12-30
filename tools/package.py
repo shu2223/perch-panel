@@ -130,10 +130,11 @@ def package(dest: Path, arch=None):
             "perch-panel": binary,
             "快速安装.md": guide("快速安装.md"),
             "install.sh": (ROOT / "install.sh").read_bytes(),
+            "migrate-updates.py": (ROOT / "deploy/migrate-updates.py").read_bytes(),
             "fleet-install.py": (ROOT / "deploy/fleet-install.py").read_bytes(),
             "fleetctl.py": (ROOT / "tools/fleetctl.py").read_bytes(),
             **{name: (ROOT / "docs/fleet" / name).read_bytes()
-               for name in ("运行与交接.md", "接口契约.md", "整合使用与验收.md")},
+               for name in ("运行与交接.md", "接口契约.md", "整合使用与验收.md", "更新中心.md")},
             "perch-panel.service": (ROOT / "deploy/perch-panel.service").read_bytes(),
             "perch-web.service": (ROOT / "deploy/perch-web.service").read_bytes(),
             "perch-web@.service": (ROOT / "deploy/perch-web@.service").read_bytes(),

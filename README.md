@@ -24,6 +24,10 @@
 
 </div>
 
+## 更新 Perch
+
+从 v0.22.0 开始，新安装的管理中心可以在[更新中心](docs/fleet/更新中心.md)检查稳定版。默认每 6 小时检查一次，安装前等你确认。管理中心重启会暂时中断管理入口。多台 Agent 可选择单台、批量或全部可用主机，逐台核对重连和版本，失败即暂停。
+
 ## 快速安装
 
 在 **Ubuntu 24.04 LTS** 的 AMD64 或 ARM64 服务器上，用普通用户通过 SSH 登录。需要 Bash、curl、Python 3 和 systemd 用户会话。无需编译 Rust。
@@ -31,7 +35,7 @@
 **1. 在服务器上安装管理中心**
 
 ```bash
-curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.21.0/install.sh | bash
+curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.0/install.sh | bash
 ```
 
 向导下载并校验对应版本的安装包。只管理本机时，接入地址和权限均可按回车采用默认值。计划多机直连时，请填其他主机可达的本机私网或 VPN 地址。核对配置后输入 `INSTALL`。群集默认只读，网页管理员仍保留中心本机的管理权限。
@@ -87,7 +91,7 @@ flowchart LR
 3. 在**新服务器**上执行以下命令，按提示选择授权上限并私密粘贴邀请。
 
 ```bash
-curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.21.0/install.sh | bash -s -- agent
+curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.0/install.sh | bash -s -- agent
 ```
 
 回到中心核对安装器返回的完整公钥，批准后确认主机在线。默认只读，实际可用权限由中心和目标机共同限制。
@@ -96,7 +100,7 @@ curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.21.0/inst
 
 | 目标 | 入口 |
 | --- | --- |
-| 服务器下载 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/tag/v0.21.0) |
+| 服务器下载 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/tag/v0.22.0) |
 | 安装与维护 | [一键安装、升级、卸载、常见问题](deploy/快速安装.md) · [单机安装与日常管理](deploy/使用说明.md) |
 | 管理多机 | [权限与监控](docs/fleet/整合使用与验收.md) · [备用中心与故障恢复](docs/fleet/运行与交接.md) · [API 与命令行](docs/fleet/接口契约.md) |
 | 参与开发 | [源码运行与测试](docs/功能与开发.md#参与开发) · [产品路线](docs/长期目标.md) · [反馈问题](https://github.com/shu2223/perch-panel/issues) |

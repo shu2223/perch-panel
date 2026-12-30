@@ -14,6 +14,8 @@ use axum::{
 use maud::{Html, html};
 
 mod remote;
+mod updates;
+pub(crate) use updates::notice;
 tokio::task_local! {pub(crate) static SELECTED:(String,String);}
 pub(super) fn routes() -> Router<App> {
     Router::new()
@@ -22,6 +24,12 @@ pub(super) fn routes() -> Router<App> {
             post(action).layer(DefaultBodyLimit::max(1024 * 1024)),
         )
         .merge(remote::routes())
+        .route(
+            "/fleet/updates",
+            get(updates::show)
+                .post(updates::submit)
+                .layer(DefaultBodyLimit::max(32768)),
+        )
         .route("/fleet", get(index))
         .route("/fleet/servers", get(index))
         .route("/fleet/alerts", get(index))
@@ -179,6 +187,7 @@ async fn render(app: &App, f: &Fleet, path: &str, params: &Params) -> Result<Res
     let q = params.get("q").map_or("", String::as_str);
     let body = match i {
         0 => html! {
+            (updates::notice(&nodes))
             div.fleet-stats{
                 @for (label,n,url) in [("已接入",nodes.len(),"/fleet/servers"),("在线",online,"/fleet/servers?q=%E5%9C%A8%E7%BA%BF"),("离线",nodes.len()-online,"/fleet/servers?q=%E7%A6%BB%E7%BA%BF"),("服务异常主机",failed,"/fleet/alerts")]{
                     a href=(url){span{(label)}b{(n)}}
@@ -324,11 +333,6 @@ async fn submit(app: App, f: Fleet, input: Vec<(String, String)>) -> Result<Resp
                 .map(str::to_owned)
                 .collect(),
         },
-        "update" => Op::Update {
-            ids,
-            confirm: true,
-            stop_on_error,
-        },
         "batch" => {
             let spec = field("calls").trim();
             let (call, calls) = if spec.is_empty() {
@@ -386,7 +390,7 @@ async fn submit(app: App, f: Fleet, input: Vec<(String, String)>) -> Result<Resp
         )
     }
     let v: Value = serde_json::from_slice(&bytes)?;
-    if matches!(command, "batch" | "update" | "lookup") {
+    if matches!(command, "batch" | "lookup") {
         return Ok(page(
             3,
             html! {
@@ -452,6 +456,7 @@ fn stage(s: &str) -> &str {
         "skipped" => "已跳过",
         "submitted" => "任务已提交",
         "staged" => "更新包已暂存",
+        "connected" => "已重连并验证版本序号",
         "response" => "已收到响应",
         _ => s,
     }
@@ -481,9 +486,9 @@ async fn jobs(app: &App, f: &Fleet, nodes: &[&Value]) -> Result<Html> {
                     textarea rows="5" name="calls" aria-label="逐台请求 JSON" placeholder=r#"{"主机公钥":{"path":"/system"}}"#{}
                 }
                 label.tick{input type="checkbox" name="stop" value="yes" checked;"失败、未知或需复核时暂停后续主机"}
-                div.warn{"逐机表单可立即写入。更新会向完全管理且启用更新监督的 Agent 发送预置签名包，可能中断服务。请先备份并核对版本、平台和恢复条件。"}
+                div.warn{"逐机表单可立即写入。批量升级请使用更新中心。请先备份并核对版本、平台和恢复条件。"}
                 (confirm("已核对所选主机、权限、参数及影响"))
-                div.buttons{button.primary name="op" value="batch"{"执行任务"}button.control name="op" value="update"{"发送签名更新"}}
+                div.buttons{button.primary name="op" value="batch"{"执行任务"}a.control href="/fleet/updates"{"打开更新中心"}}
                 details{summary{"设置分组和标签"}
                     p{"替换所有选中主机的分组与标签。留空会清除原值。"}
                     label{"分组" input name="group" maxlength="128";}label{"标签，用逗号分隔" input name="tags";}

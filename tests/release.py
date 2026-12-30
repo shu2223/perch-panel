@@ -41,7 +41,7 @@ for arch in targets:
             assert hashlib.sha256(embedded).hexdigest() == (
                 "99b3416169e576c0d48823c8c13824e391b42ed350acf5ed13274006e37fd66a"
             )
-        for name in ("快速安装.md", "fleet-install.py", "fleetctl.py", "perch-panel", "LICENSE",
+        for name in ("快速安装.md", "fleet-install.py", "migrate-updates.py", "更新中心.md", "fleetctl.py", "perch-panel", "LICENSE",
                      "使用说明.md", "运行与交接.md", "THIRD-PARTY-NOTICES.txt"):
             entry = tar.getmember(prefix + "/" + name)
             assert entry.size > 0

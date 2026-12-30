@@ -11,18 +11,24 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+pub(super) mod feed;
+mod trial;
+pub(super) use trial::{previous, probe, rollback, stage_center};
+
 pub const UPDATE: &str = "/@update";
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
-struct Release {
-    serial: i64,
-    platform: String,
-    bytes: u64,
-    sha256: String,
+pub(super) struct Release {
+    pub serial: i64,
+    pub platform: String,
+    pub bytes: u64,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
     signature: String,
 }
 
-fn root() -> Result<PathBuf> {
+pub(super) fn root() -> Result<PathBuf> {
     Ok(PathBuf::from(
         env::var_os("PERCH_FLEET_DIR").context("缺少目录")?,
     ))
@@ -37,13 +43,23 @@ pub(super) fn platform() -> String {
 }
 fn table() -> Result<rusqlite::Connection> {
     let db = rusqlite::Connection::open(root()?.join("upgrade.sqlite"))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS versions(id INTEGER PRIMARY KEY CHECK(id=1),current INTEGER,trial INTEGER,ready INTEGER,result TEXT);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY,val TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER,note TEXT);
+ CREATE TABLE IF NOT EXISTS versions(id INTEGER PRIMARY KEY CHECK(id=1),current INTEGER,trial INTEGER,ready INTEGER,result TEXT);
  INSERT OR IGNORE INTO versions VALUES(1,0,0,0,'original');")?;
     Ok(db)
 }
 impl Release {
     fn parse(doc: &str) -> Result<Self> {
         let r: Release = serde_json::from_str(doc)?;
+        r.validate()?;
+        Ok(r)
+    }
+    fn validate(&self) -> Result<()> {
+        let r = self;
+        if let Some(v) = &self.version {
+            ensure!(feed::number(v)? == self.serial, "版本序号无效");
+        }
         ensure!(
             r.serial > 0
                 && (1..=256 * 1024 * 1024).contains(&r.bytes)
@@ -55,18 +71,44 @@ impl Release {
                 && r.sha256.bytes().all(|c| c.is_ascii_hexdigit()),
             "发布清单无效"
         );
-        let key =
-            B64.decode(env::var("PERCH_UPDATE_PUBLIC_KEY").context("未配置本地发布者公钥")?)?;
+        let key = feed::key()?;
+        let header = match &self.version {
+            Some(v) => format!("perch-update-v2\n{v}"),
+            None => "perch-update-v1".to_owned(),
+        };
         let text = format!(
-            "perch-update-v1\n{}\n{}\n{}\n{}\n",
+            "{header}\n{}\n{}\n{}\n{}\n",
             r.serial, r.platform, r.bytes, r.sha256
         );
         UnparsedPublicKey::new(&ED25519, key)
             .verify(text.as_bytes(), &B64.decode(&r.signature)?)
             .map_err(|_| anyhow::anyhow!("更新签名不匹配"))?;
-        Ok(r)
+        Ok(())
+    }
+    fn check_file(&self, path: &std::path::Path) -> Result<()> {
+        let mut hash = Sha256::new();
+        let len = std::io::copy(&mut fs::File::open(path)?.take(self.bytes + 1), &mut hash)?;
+        ensure!(
+            len == self.bytes && format!("{:x}", hash.finalize()) == self.sha256,
+            "程序长度或 SHA-256 不符"
+        );
+        Ok(())
+    }
+    pub(super) fn stable_call(&self, v: &str) -> Result<Call> {
+        let mut release = self.clone();
+        release.version = Some(v.to_owned());
+        release.validate()?;
+        Ok(Call {
+            path: UPDATE.into(),
+            form: Some(serde_json::to_string(&release)?),
+            multipart: None,
+            boundary: None,
+        })
     }
     fn binary(&self) -> Result<PathBuf> {
+        if self.version.is_some() {
+            return feed::cache_file(self);
+        }
         Ok(source()?.join(&self.sha256))
     }
 }
@@ -131,6 +173,12 @@ pub(super) async fn receive(
     let doc = job.call.form.as_deref().context("缺失清单")?;
     let r = Release::parse(doc)?;
     ensure!(r.platform == platform(), "目标平台不符");
+    if r.version.is_some() {
+        ensure!(
+            r.serial > feed::number(feed::VERSION)?,
+            "安装版本已相同或更高"
+        );
+    }
     let db = table()?;
     ensure!(
         db.query_row(
@@ -167,13 +215,7 @@ pub(super) async fn receive(
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
         }
         fs::write(scratch.join("manifest.json"), doc)?;
-        let final_path = root()?.join(format!("release-{}", r.serial));
-        ensure!(!final_path.exists(), "该版本已暂存，请核对上次结果");
-        fs::rename(&scratch, final_path)?;
-        table()?.execute(
-            "UPDATE versions SET trial=?,ready=0,result='staged'",
-            [r.serial],
-        )?;
+        trial::stage(&scratch, &r)?;
         Ok::<(), anyhow::Error>(())
     }
     .await;
@@ -188,7 +230,8 @@ pub(super) fn status() -> Value {
     if env::var_os("PERCH_FLEET_SUPERVISED").is_none() {
         return Value::Null;
     }
-    table().and_then(|db|Ok(db.query_row("SELECT current,trial,result FROM versions",[],|r|Ok(json!({"current":r.get::<_,i64>(0)?,"trial":r.get::<_,i64>(1)?,"result":r.get::<_,String>(2)?})))?)).unwrap_or(Value::Null)
+    let publisher = feed::key().ok().map(|k| digest(&B64.encode(k)));
+    table().and_then(|db|Ok(db.query_row("SELECT current,trial,result FROM versions",[],|r|Ok(json!({"publisher":publisher,"current":r.get::<_,i64>(0)?,"trial":r.get::<_,i64>(1)?,"result":r.get::<_,String>(2)?})))?)).unwrap_or(Value::Null)
 }
 pub(super) fn needs_restart() -> bool {
     let pending = status()["trial"].as_i64().unwrap_or(0);
@@ -199,11 +242,16 @@ pub(super) fn needs_restart() -> bool {
             != Some(pending)
 }
 pub(super) fn healthy() -> Result<()> {
-    if let Ok(serial) = env::var("PERCH_FLEET_TRIAL") {
+    static CONFIRMED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if let Ok(serial) = env::var("PERCH_FLEET_TRIAL")
+        && CONFIRMED.get().is_none()
+    {
+        trial::validate_version()?;
         table()?.execute(
             "UPDATE versions SET ready=1 WHERE trial=? AND ready=0",
             [serial.parse::<i64>()?],
         )?;
+        let _ = CONFIRMED.set(());
     }
     Ok(())
 }
@@ -239,20 +287,33 @@ pub(super) fn supervise() -> Result<()> {
         let (current, trial) = db.query_row("SELECT current,trial FROM versions", [], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
         })?;
-        let mut child = if trial > 0 {
+        let mut child = if trial != 0 {
             let ok = || -> Result<_> {
-                Ok(Command::new(verified(trial)?)
+                db.execute("UPDATE versions SET ready=0", [])?;
+                let file = verified(trial.max(0)).context("程序校验失败")?;
+                trial::prepare(current, trial).context("管理配置备份失败")?;
+                Command::new(file)
                     .args(env::args().skip(2))
                     .env("PERCH_FLEET_SUPERVISED", "1")
                     .env("PERCH_FLEET_TRIAL", trial.to_string())
-                    .spawn()?)
+                    .spawn()
+                    .context("启动候选程序失败")
             };
-            let mut candidate = ok().ok();
+            let mut reason = String::from("等待健康检查超时");
+            let mut candidate = match ok() {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    eprintln!("版本切换中断：{e:#}");
+                    reason = e.to_string();
+                    None
+                }
+            };
             let mut success = false;
             if let Some(c) = candidate.as_mut() {
                 for _ in 0..90 {
                     std::thread::sleep(Duration::from_millis(500));
-                    if c.try_wait()?.is_some() {
+                    if let Some(status) = c.try_wait()? {
+                        reason = format!("候选程序提前退出 {status}");
                         break;
                     }
                     if db.query_row("SELECT ready FROM versions", [], |r| r.get::<_, bool>(0))? {
@@ -266,16 +327,33 @@ pub(super) fn supervise() -> Result<()> {
                     let _ = c.kill();
                     let _ = c.wait();
                 }
+                let _ = feed::pause();
+                let _ = feed::record(&format!("切换失败 · {reason} · 尝试恢复原程序"));
                 db.execute(
                     "UPDATE versions SET trial=0,ready=0,result='rolled_back'",
                     [],
                 )?;
                 continue;
             }
-            db.execute(
-                "UPDATE versions SET current=trial,trial=0,ready=0,result='connected'",
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
+                "INSERT OR REPLACE INTO preferences VALUES('previous',?)",
+                [current.to_string()],
+            )?;
+            tx.execute(
+                "UPDATE versions SET current=max(0,trial),trial=0,ready=0,result='connected'",
                 [],
             )?;
+            tx.commit()?;
+            let outcome = if trial < current {
+                "回退成功"
+            } else {
+                "更新成功"
+            };
+            let _ = feed::record(&format!(
+                "{outcome} · 已通过启动检查 · 序号 {}",
+                trial.max(0)
+            ));
             candidate.unwrap()
         } else {
             Command::new(verified(current)?)

@@ -160,6 +160,12 @@ pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value>
             );
             targets(&db.state, ids)?;
         }
+        let _update_lock = if calls.is_none() {
+            Some(rollout::lock()?)
+        } else {
+            None
+        };
+        let stop_on_error = stop_on_error || calls.is_none();
         let batch = random();
         let mut outcomes = vec![];
         let mut failed = false;
@@ -181,6 +187,8 @@ pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value>
                 "skipped"
             } else if result.get("error").is_some() || status >= 400 {
                 "rejected"
+            } else if result["verified"] == true {
+                "connected"
             } else if status == 202 {
                 "staged"
             } else if result["location"]
@@ -350,25 +358,38 @@ pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value>
         }
     }
 }
-async fn dispatch(
+pub(super) async fn dispatch(
     app: &App,
     shared: &Shared,
     id: &str,
     batch: &str,
     call: Option<Call>,
 ) -> Result<Value> {
-    let (job, rx, local_level) = {
+    let (job, rx, local_level, legacy) = {
         let mut db = shared.lock().unwrap();
         let s = &db.state;
         ensure!(s.primary() && s.transfer.is_none(), "非活动中心");
         let local = id == s.id;
         let local_level = db.level.min(s.directory.members[&s.id].level);
+        let legacy = (!local && call.is_none())
+            .then(|| db.online.get(id).map(|l| l.session.clone()))
+            .flatten();
         let call = if local {
             call.context("请单独维护管理中心")?
         } else {
             ensure!(db.active(id), "主机离线，未排队");
             let level = s.directory.members[id].level.min(db.online[id].level);
             match call {
+                Some(c) if c.path == update::UPDATE => {
+                    let info = &db.online[id].info;
+                    ensure!(
+                        level == Level::Full
+                            && info["busy"] == false
+                            && info["update"]["trial"] == 0,
+                        "授权或主机状态已变化"
+                    );
+                    c
+                }
                 Some(c) => {
                     c.authorize(level)?;
                     c
@@ -406,7 +427,7 @@ async fn dispatch(
             );
             Some(rx)
         };
-        (job, rx, local_level)
+        (job, rx, local_level, legacy)
     };
     let mut result = if let Some(rx) = rx {
         match timeout(
@@ -426,6 +447,16 @@ async fn dispatch(
         perform(shared, app, local_level, &job).await
     };
     ensure!(result.is_object(), "主机回执无效");
+    if let Some(session) = legacy
+        && result["status"] == 202
+    {
+        let doc: Value = serde_json::from_str(job.call.form.as_deref().context("清单缺失")?)?;
+        let serial = doc["serial"].as_i64().context("无版本序号")?;
+        match rollout::wait_for_agent(shared, id, &session, serial, doc["version"].as_str()).await {
+            Ok(()) => result["verified"] = json!(true),
+            Err(e) => result["error"] = json!(e.to_string()),
+        }
+    }
     result["job"] = json!(job.id);
     let db = shared.lock().unwrap();
     db.audit(json!({"batch":batch,"id":id,"job":job.id,"status":result["status"],"error":result["error"],"stage":"response"}))?;

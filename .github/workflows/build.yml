@@ -21,6 +21,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
+      PERCH_OFFICIAL_UPDATE_KEY: ${{ vars.PERCH_OFFICIAL_UPDATE_KEY }}
       CC_x86_64_unknown_linux_musl: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
@@ -45,6 +46,10 @@ jobs:
           tar -xzf dist/*.tar.gz
           bin=$(find perch-panel-*-linux-* -name perch-panel -type f)
           test "$("$bin" --version)" = "perch-panel $(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          if [[ "$GITHUB_REF" == refs/tags/v* || -n "$PERCH_OFFICIAL_UPDATE_KEY" ]]; then
+            test -n "$PERCH_OFFICIAL_UPDATE_KEY"
+            test "$("$bin" --fleet-publisher)" = "$PERCH_OFFICIAL_UPDATE_KEY"
+          fi
           python3 tests/fleet.py "$bin"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

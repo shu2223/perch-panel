@@ -209,7 +209,7 @@ async fn home(
         &stats,
         app.demo(),
         options,
-        maud::html!{(app.node.ops.health())(ops::http_reminder(&app))(app.node.sites.reminder(app.node.notices.certificate_settings().0))},
+        maud::html!{@if fleet::managed() && !fleet::remote(){(fleet::update_notice(&[]))}(app.node.ops.health())(ops::http_reminder(&app))(app.node.sites.reminder(app.node.notices.certificate_settings().0))},
         app.node.notices.limits(),
     )
     .into_response()
