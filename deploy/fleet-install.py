@@ -46,9 +46,9 @@ def main():
     service = Path.home() / ".config/systemd/user/perch-fleet.service"
     if a.candidate and not sys.stdout.isatty():
         p.error("候选中心需要私密交互终端")
-    if (service.parent / "perch-panel.service").exists() or (Path.home()/".config/perch-panel").exists():
+    if os.path.lexists(service.parent / "perch-panel.service") or os.path.lexists(Path.home() / ".config/perch-panel"):
         p.error("检测到原单机安装或配置，请先核对迁移和备份，未修改原服务")
-    if not a.binary.is_file() or root.exists() or root.is_symlink() or service.exists() or service.is_symlink():
+    if not a.binary.is_file() or os.path.lexists(root) or os.path.lexists(service):
         p.error("请核对程序路径。安装目录或服务已存在时不会覆盖")
     subprocess.run(
         ["systemctl", "--user", "show-environment"], check=True, stdout=subprocess.DEVNULL
@@ -82,6 +82,8 @@ def main():
             p.error("邀请格式错误，未创建服务。请复制完整的邀请 JSON")
         print("请独立核对管理中心地址和公钥", leader["address"], leader["id"])
     print(f"角色 {a.role}，本机授权上限 {a.level}，数据保存在 {root}")
+    if a.role == "center" or a.candidate:
+        print("群集授权上限不限制中心网页管理员已有的本机管理权限。请妥善保管登录密钥。")
     if a.bind:
         print(f"中心激活时将监听 {a.bind}，接入地址 {a.address}。请核实访问范围。")
     if a.level != "read":
@@ -153,7 +155,8 @@ WantedBy=default.target
         print("Agent 服务已启动，连接尚待核实。请在中心核对以上公钥并批准，复查在线状态。")
     else:
         print(f"管理中心登录页检查通过。请在个人电脑新开终端，将 USER@HOST 换成 SSH 登录目标。")
-        print(f"ssh -N -L 127.0.0.1:{a.port}:127.0.0.1:{a.port} USER@HOST")
+        print(f"ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:{a.port}:127.0.0.1:{a.port} USER@HOST")
+        print("若转发报错或 SSH 退出，请勿输入密钥。")
         print(f"浏览器打开 http://127.0.0.1:{a.port} ，仅在服务器私密终端查看登录密钥")
         print("cat ~/.local/share/perch-fleet/login")
 

@@ -106,7 +106,12 @@ def package(dest: Path, arch=None):
     if dest.exists():
         raise FileExistsError(dest)
     version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
-    manual = (ROOT / "deploy/使用说明.md").read_bytes()
+    # Deployment guides share one directory with the fleet docs in an archive.
+    def guide(name):
+        data = (ROOT / "deploy" / name).read_bytes()
+        return data.replace(b"](../docs/fleet/", b"](").replace(b"](../install.sh)", b"](install.sh)")
+
+    manual = guide("使用说明.md")
     if version.encode() not in manual.splitlines()[0]:
         raise ValueError("Update the deployment manual before packaging")
     result, sums = {}, []
@@ -123,7 +128,8 @@ def package(dest: Path, arch=None):
         name = prefix + ".tar.gz"
         result[name] = archive(prefix, {
             "perch-panel": binary,
-            "快速安装.md": (ROOT / "deploy/快速安装.md").read_bytes(),
+            "快速安装.md": guide("快速安装.md"),
+            "install.sh": (ROOT / "install.sh").read_bytes(),
             "fleet-install.py": (ROOT / "deploy/fleet-install.py").read_bytes(),
             "fleetctl.py": (ROOT / "tools/fleetctl.py").read_bytes(),
             **{name: (ROOT / "docs/fleet" / name).read_bytes()

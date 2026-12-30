@@ -1,6 +1,7 @@
 """Check a packaged release using only the public download layout."""
 import hashlib
 import pathlib
+import re
 import sys
 import tarfile
 import tomllib
@@ -26,6 +27,12 @@ for arch in targets:
         with tarfile.open(path) as tar:
             assert all(m.isfile() and m.name.startswith(prefix + "/") and ".." not in m.name
                        for m in tar)
+            for guide in ("快速安装.md", "使用说明.md"):
+                text = tar.extractfile(prefix + "/" + guide).read().decode()
+                for link in re.findall(r"\]\(([^)]+)\)", text):
+                    if not link.startswith(("http:", "https:", "#")):
+                        tar.getmember(prefix + "/" + link.split("#")[0])
+            assert tar.extractfile(prefix + "/install.sh").read() == (root / "install.sh").read_bytes()
             for name in ("快速安装.md", "fleet-install.py", "fleetctl.py", "perch-panel", "LICENSE",
                          "使用说明.md", "运行与交接.md", "THIRD-PARTY-NOTICES.txt"):
                 entry = tar.getmember(prefix + "/" + name)

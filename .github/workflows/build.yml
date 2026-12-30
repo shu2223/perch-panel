@@ -38,6 +38,7 @@ jobs:
           rustup target add ${{ matrix.arch }}-unknown-linux-musl
       - name: Build and inspect archive
         run: |
+          python3 tests/installer.py
           python3 tools/package.py dist --arch ${{ matrix.arch }}
           python3 tests/release.py dist ${{ matrix.arch }}
           (cd dist && sha256sum --check SHA256SUMS)
