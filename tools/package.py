@@ -102,7 +102,7 @@ def archive(prefix, contents):
     return data
 
 
-def package(dest: Path):
+def package(dest: Path, arch=None):
     if dest.exists():
         raise FileExistsError(dest)
     version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
@@ -110,7 +110,9 @@ def package(dest: Path):
     if version.encode() not in manual.splitlines()[0]:
         raise ValueError("Update the deployment manual before packaging")
     result, sums = {}, []
-    for arch, machine in TARGETS.items():
+    selected = [arch] if arch else TARGETS
+    for arch in selected:
+        machine = TARGETS[arch]
         target = arch + "-unknown-linux-musl"
         cargo("build", "--release", "--locked", "--target", target)
         meta = json.loads(cargo("metadata", "--locked", "--format-version", "1", "--filter-platform", target))
@@ -121,6 +123,10 @@ def package(dest: Path):
         name = prefix + ".tar.gz"
         result[name] = archive(prefix, {
             "perch-panel": binary,
+            "fleet-install.py": (ROOT / "deploy/fleet-install.py").read_bytes(),
+            "fleetctl.py": (ROOT / "tools/fleetctl.py").read_bytes(),
+            **{name: (ROOT / "docs/fleet" / name).read_bytes()
+               for name in ("运行与交接.md", "接口契约.md", "整合使用与验收.md")},
             "perch-panel.service": (ROOT / "deploy/perch-panel.service").read_bytes(),
             "perch-web.service": (ROOT / "deploy/perch-web.service").read_bytes(),
             "perch-web@.service": (ROOT / "deploy/perch-web@.service").read_bytes(),
@@ -144,4 +150,5 @@ def package(dest: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dest", type=Path, help="New output directory")
+    parser.add_argument("--arch", choices=TARGETS)
     package(**vars(parser.parse_args()))

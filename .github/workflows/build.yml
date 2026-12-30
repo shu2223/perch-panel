@@ -1,0 +1,74 @@
+name: Build release packages
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/**']
+    tags: ['v*']
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Prepare native toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add ${{ matrix.arch }}-unknown-linux-musl
+      - name: Build and inspect archive
+        run: |
+          python3 tools/package.py dist --arch ${{ matrix.arch }}
+          python3 tests/release.py dist ${{ matrix.arch }}
+          (cd dist && sha256sum --check SHA256SUMS)
+          tar -xzf dist/*.tar.gz
+          bin=$(find perch-panel-*-linux-* -name perch-panel -type f)
+          test "$("$bin" --version)" = "perch-panel $(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')"
+          python3 tests/fleet.py "$bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build and test isolated preview
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:PYTHONUTF8 = "1"
+          rustup update stable --no-self-update
+          rustup default stable
+          python tools/windows_demo.py preview
+          python tests/windows_demo.py preview
+          python tools/zip_demo.py preview dist
+          python tests/release.py dist windows
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error

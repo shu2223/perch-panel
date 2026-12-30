@@ -3,6 +3,10 @@
 
 import argparse
 import getpass
+import http.client
+import json
+import socket
+import time
 import os
 from pathlib import Path
 import re
@@ -21,6 +25,7 @@ def main():
     p.add_argument("--port", type=int, default=8787, help="管理网页的本机端口")
     p.add_argument("--binary", type=Path, default=Path(__file__).resolve().with_name("perch-panel"))
     p.add_argument("--candidate", action="store_true", help="本机有资格接管中心，单独生成恢复凭据")
+    p.add_argument("--check", action="store_true", help="检查账户、已有安装和端口后退出")
     a = p.parse_args()
     if sys.platform != "linux" or os.getuid() == 0:
         p.error("请以独立的 Linux 普通用户运行")
@@ -39,14 +44,43 @@ def main():
     os.umask(0o077)
     root = Path.home() / ".local/share/perch-fleet"
     service = Path.home() / ".config/systemd/user/perch-fleet.service"
-    if not a.binary.is_file() or root.exists() or service.exists() or service.is_symlink():
+    if a.candidate and not sys.stdout.isatty():
+        p.error("候选中心需要私密交互终端")
+    if (service.parent / "perch-panel.service").exists() or (Path.home()/".config/perch-panel").exists():
+        p.error("检测到原单机安装或配置，请先核对迁移和备份，未修改原服务")
+    if not a.binary.is_file() or root.exists() or root.is_symlink() or service.exists() or service.is_symlink():
         p.error("请核对程序路径。安装目录或服务已存在时不会覆盖")
     subprocess.run(
         ["systemctl", "--user", "show-environment"], check=True, stdout=subprocess.DEVNULL
     )
+    if a.role == "center":
+        address, port = a.bind.rsplit(":", 1)
+        try:
+            with socket.create_server(("127.0.0.1", a.port)), socket.create_server(
+                (address.strip("[]"), int(port)), family=socket.AF_INET6 if ":" in address else socket.AF_INET
+            ):
+                pass
+        except OSError as exc:
+            p.error(f"本机网页或接入地址不可用，请核对本机 IP 和端口占用。{exc}")
+    if a.check:
+        print("安装前检查通过，未写入配置")
+        return
     ticket = (
         getpass.getpass("粘贴中心签发的单次邀请 JSON（输入隐藏） ") if a.role == "agent" else ""
     )
+    if a.role == "agent":
+        try:
+            invitation = json.loads(ticket)
+            if not isinstance(invitation, dict) or not isinstance(invitation["code"], str) or len(invitation["code"]) != 64:
+                raise ValueError
+            leader = invitation["leader"]
+            if not all(isinstance(leader[k], str) and leader[k].isprintable() for k in ("id", "address", "cert")):
+                raise ValueError
+            if not isinstance(invitation["epoch"], int):
+                raise ValueError
+        except (ValueError, TypeError, KeyError, IndexError):
+            p.error("邀请格式错误，未创建服务。请复制完整的邀请 JSON")
+        print("请独立核对管理中心地址和公钥", leader["address"], leader["id"])
     print(f"角色 {a.role}，本机授权上限 {a.level}，数据保存在 {root}")
     if a.bind:
         print(f"中心激活时将监听 {a.bind}，接入地址 {a.address}。请核实访问范围。")
@@ -70,8 +104,6 @@ def main():
     node = subprocess.check_output([binary, cmd], env=env, input=ticket, text=True).strip()
     print("节点公钥", node)
     if a.candidate:
-        if not sys.stdout.isatty():
-            raise SystemExit("请在私密终端中单独启用恢复凭据")
         print("仅显示一次，请独立离线保管恢复凭据")
         subprocess.run([binary, "--fleet-arm"], env=env, check=True)
     service.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -95,11 +127,35 @@ WantedBy=default.target
 """)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "--user", "enable", "--now", service.name], check=True)
-    print("已提交启动请求。请用 systemctl --user status perch-fleet 复查服务，并核对用户常驻状态。")
-    if a.role == "agent":
-        print("在中心核对上方公钥并确认，等节点显示在线。")
+    for _ in range(30):
+        time.sleep(0.5)
+        if subprocess.run(["systemctl", "--user", "is-active", "--quiet", service.name]).returncode:
+            continue
+        if a.role == "agent":
+            break
+        conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=2)
+        try:
+            conn.request("GET", "/login")
+            r = conn.getresponse()
+            if r.status == 200 and b'name="token"' in r.read():
+                break
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            conn.close()
     else:
-        print("中心登录凭据文件", token)
+        raise SystemExit("未确认服务启动，已保留数据。请检查 journalctl --user -u perch-fleet -n 30")
+    linger = subprocess.run(["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"],
+                            capture_output=True, text=True)
+    if linger.stdout.strip() != "yes":
+        print("未确认用户常驻。退出 SSH 后服务可能停止，需由管理员核对并按需开启 linger。")
+    if a.role == "agent":
+        print("Agent 服务已启动，连接尚待核实。请在中心核对以上公钥并批准，复查在线状态。")
+    else:
+        print(f"管理中心登录页检查通过。请在个人电脑新开终端，将 USER@HOST 换成 SSH 登录目标。")
+        print(f"ssh -N -L 127.0.0.1:{a.port}:127.0.0.1:{a.port} USER@HOST")
+        print(f"浏览器打开 http://127.0.0.1:{a.port} ，仅在服务器私密终端查看登录密钥")
+        print("cat ~/.local/share/perch-fleet/login")
 
 
 if __name__ == "__main__":
