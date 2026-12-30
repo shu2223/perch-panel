@@ -51,25 +51,3 @@ jobs:
           name: linux-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Build and test isolated preview
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $env:PYTHONUTF8 = "1"
-          rustup update stable --no-self-update
-          rustup default stable
-          python tools/windows_demo.py preview
-          python tests/windows_demo.py preview
-          python tools/zip_demo.py preview dist
-          python tests/release.py dist windows
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: windows-x86_64
-          path: dist/*.zip
-          if-no-files-found: error

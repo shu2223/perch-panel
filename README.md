@@ -13,7 +13,7 @@
 [![Rust](https://img.shields.io/badge/Rust-1.95%2B-454545)](Cargo.toml)
 [![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-5468a0)](LICENSE)
 
-[快速安装](#快速安装) · [Windows 演示版](https://github.com/shu2223/perch-panel/releases/download/v0.21.0/perch-0.21.0-windows-x86_64.zip) · [接入更多服务器](#接入更多服务器) · [使用文档](#使用文档)
+[快速安装](#快速安装) · [接入更多服务器](#接入更多服务器) · [使用文档](#使用文档)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/fleet-preview/fleet-dark.png">
@@ -31,7 +31,7 @@
 **1. 在服务器上安装管理中心**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/shu2223/perch-panel/v0.21.0/install.sh | bash
+curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.21.0/install.sh | bash
 ```
 
 向导下载并校验对应版本的安装包。只管理本机时，接入地址和权限均可按回车采用默认值。计划多机直连时，请填其他主机可达的本机私网或 VPN 地址。核对配置后输入 `INSTALL`。群集默认只读，网页管理员仍保留中心本机的管理权限。
@@ -87,7 +87,7 @@ flowchart LR
 3. 在**新服务器**上执行以下命令，按提示选择授权上限并私密粘贴邀请。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/shu2223/perch-panel/v0.21.0/install.sh | bash -s -- agent
+curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.21.0/install.sh | bash -s -- agent
 ```
 
 回到中心核对安装器返回的完整公钥，批准后确认主机在线。默认只读，实际可用权限由中心和目标机共同限制。
@@ -96,7 +96,7 @@ curl -fsSL https://raw.githubusercontent.com/shu2223/perch-panel/v0.21.0/install
 
 | 目标 | 入口 |
 | --- | --- |
-| 下载与试用 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/tag/v0.21.0) · [Windows 模拟演示](deploy/Windows演示.md) |
+| 服务器下载 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/tag/v0.21.0) |
 | 安装与维护 | [一键安装、升级、卸载、常见问题](deploy/快速安装.md) · [单机安装与日常管理](deploy/使用说明.md) |
 | 管理多机 | [权限与监控](docs/fleet/整合使用与验收.md) · [备用中心与故障恢复](docs/fleet/运行与交接.md) · [API 与命令行](docs/fleet/接口契约.md) |
 | 参与开发 | [源码运行与测试](docs/功能与开发.md#参与开发) · [产品路线](docs/长期目标.md) · [反馈问题](https://github.com/shu2223/perch-panel/issues) |

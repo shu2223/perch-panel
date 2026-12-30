@@ -79,7 +79,7 @@ def unpack(folder, arch):
 def run():
     os.umask(0o077)
     require(sys.platform == "linux" and 'ID=ubuntu' in Path("/etc/os-release").read_text().splitlines(),
-            "本安装向导适用于 Ubuntu。Windows 请下载演示版。")
+            "本安装向导仅适用于 Ubuntu 服务器。请通过 SSH 登录服务器后运行。")
     require(os.getuid() != 0, "请用普通用户直接 SSH 登录，不要用 root 或 sudo 执行。")
     arch = platform.machine()
     require(arch in ("aarch64", "x86_64"), "暂不支持该处理器架构")
