@@ -142,6 +142,7 @@ pub async fn theme(State(app): State<App>, headers: HeaderMap) -> Response {
 }
 pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
+    let add_page = path == "/fleet/add" && req.method() == axum::http::Method::GET;
     let public = matches!(
         path,
         "/login" | "/style.css" | "/mark.svg" | "/fonts/DM.ttf" | "/fonts/Plex.ttf"
@@ -195,6 +196,18 @@ pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Respon
     };
     let h = response.headers_mut();
     h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'none'; img-src 'self'; font-src 'self'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".parse().unwrap());
+    if add_page {
+        use base64::Engine;
+        use sha2::Digest;
+        let hash = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(
+            include_str!("fleet/web/add.js").replace("\r\n", "\n"),
+        ));
+        let policy = format!(
+            "{}; script-src 'sha256-{hash}'; connect-src 'self'",
+            h[header::CONTENT_SECURITY_POLICY].to_str().unwrap()
+        );
+        h.insert(header::CONTENT_SECURITY_POLICY, policy.parse().unwrap());
+    }
     // A browser navigating via an HTML POST sends Origin: null under "no-referrer".
     h.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());

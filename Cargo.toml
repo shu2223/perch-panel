@@ -1,6 +1,6 @@
 [package]
 name = "perch-panel"
-version = "0.23.0"
+version = "0.24.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -40,7 +40,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 saphyr-parser = "0.5.0"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
-tokio = { version = "1", features = ["rt", "macros", "time", "net", "sync", "process", "io-util", "signal"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "net", "sync", "process", "io-util", "signal", "fs"] }
 tower-http = { version = "0.6", features = ["compression-gzip"] }
 scraper = { version = "0.29", default-features = false }
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }

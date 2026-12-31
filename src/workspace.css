@@ -461,3 +461,15 @@ body .failure{border-left-color:var(--bad);color:var(--bad);background:color-mix
  .update-host>span:last-child{grid-column:2/-1}
  .update-event{grid-template-columns:1fr;gap:4px}
 }
+
+.add-host [hidden]{display:none!important}
+.add-host{max-width:780px}
+.add-host .stack,.add-host #ssh{min-width:0}
+.add-host #ssh .stack{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:14px}
+.add-host #ssh label{min-width:0}
+.add-host :is(#pwd,#key){grid-column:1/-1}
+.add-host :is(textarea,input,select){width:100%;min-width:0}
+.add-host :is(code,textarea){overflow-wrap:anywhere}
+.add-host #command{font:13px/1.5 monospace}
+.add-host #progress:empty{display:none}
+@media(max-width:640px){.add-host #ssh .stack{grid-template-columns:minmax(0,1fr)}}

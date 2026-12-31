@@ -1,0 +1,169 @@
+(() => {
+  const el = id => document.getElementById(id);
+  const form = el('enroll'), inputs = form.elements, demo = form.dataset.demo === 'true';
+  const pwd = el('pwd').querySelector('input'), key = el('key').querySelector('textarea');
+  const start = el('start'), box = el('copy-box'), output = el('progress');
+  let manual = false, fingerprint = '', job = '', busy = false, attempts = 0;
+  function say(text, warn = false) {
+    output.textContent = text;
+    output.classList.toggle('warn', warn);
+  }
+  function lock(value) {
+    busy = value;
+    start.disabled = value || demo;
+    el('auto').disabled = el('manual').disabled = value;
+    for (const control of form.querySelectorAll('input,textarea,select')) {
+      control.disabled = value || demo || (manual && el('ssh').contains(control));
+    }
+    const privateKey = inputs.auth.value === 'key';
+    el('pwd').hidden = privateKey;
+    el('key').hidden = !privateKey;
+    pwd.disabled ||= privateKey;
+    key.disabled ||= !privateKey;
+    key.required = privateKey;
+  }
+  function reset() {
+    fingerprint = '';
+    el('verify').hidden = true;
+    start.textContent = manual ? '生成安装命令' : '立即安装';
+    lock(false);
+  }
+  function mode(value) {
+    if (busy) return;
+    manual = value;
+    el('ssh').hidden = manual;
+    inputs.name.required = manual;
+    inputs.name.placeholder = manual ? '例如 东京应用服务器' : '选填，默认使用 IP 地址';
+    for (const id of ['manual','auto']) {
+      const selected = (id === 'manual') === manual;
+      el(id).className = selected ? 'primary' : 'control';
+      el(id).setAttribute('aria-pressed', String(selected));
+    }
+    pwd.value = key.value = '';
+    say('');
+    reset();
+  }
+  mode(false);
+  el('manual').onclick = () => mode(true);
+  el('auto').onclick = () => mode(false);
+  form.oninput = e => {
+    if (e.target === inputs.auth) pwd.value = key.value = '';
+    if (!busy) reset();
+  };
+  async function send(data) {
+    const response = await fetch('/fleet/add', {method:'POST',body:new URLSearchParams(data)});
+    if (!response.ok || response.redirected) throw Error('请检查登录状态和管理中心权限。');
+    const result = await response.json();
+    if (result.error) throw Error(result.error);
+    return result;
+  }
+  function clearCommand() {
+    box.hidden = true;
+    el('command').value = '';
+    el('copy').textContent = '复制命令';
+  }
+  async function check(id) {
+    if (id !== job) return;
+    try {
+      const r = await send({op:'status', job:id});
+      if (id !== job) return;
+      if (r.state !== 'waiting') clearCommand();
+      el('cancel').hidden = !manual || !['waiting', 'installing'].includes(r.state);
+      if (r.state === 'connecting') say('正在通过 SSH 登录并检查目标环境…');
+      if (r.state === 'failed') {
+        job = '';
+        say(r.message + (r.paired ? '。已登记主机，请检查远端服务和服务器列表，勿重复安装。' : '。请核对后重试。'), true);
+        el('result').hidden = !r.paired;
+        if (!r.paired) reset();
+        return;
+      }
+      if (r.state === 'ready') {
+        say(r.name + ' 已上线，已读取 ' + r.hostname + ' 的系统信息。');
+        el('result').hidden = false;
+        job = '';
+        return;
+      }
+      if (r.state === 'expired') {
+        say('授权已失效。请先核对原服务，再重新安装。', true);
+        job = '';
+        reset();
+        return;
+      }
+      if (r.state === 'waiting') say('等待新主机执行命令 · 剩余 ' + r.seconds + ' 秒');
+      if (r.state === 'installing') say(manual ? '新主机已领取安装包信息，等待 Agent 连接。若终端报错，请检查服务和网络。' : '正在传输安装包、启动服务并检查采样…');
+      if (r.state === 'sampling') {
+        say(r.online ? '已连接，等待系统采样…' : '已配对，等待主机上线…');
+        el('result').hidden = false;
+      }
+    } catch {
+      say('暂时无法查询，请检查连接或返回服务器列表复查。', true);
+    }
+    if (++attempts < 330) setTimeout(() => check(id), 2000);
+    else {
+      say('等待超时，请先返回服务器列表检查连接和服务状态，再决定是否重试。', true);
+      job = '';
+      clearCommand();
+      el('cancel').hidden = true;
+      el('result').hidden = false;
+      reset();
+    }
+  }
+  el('cancel').onclick = async () => {
+    try {
+      const r = await send({op:'cancel',job});
+      if (r.state !== 'expired') return check(job);
+      job = '';
+      clearCommand();
+      el('cancel').hidden = true;
+      say('授权已作废。此操作不会卸载已启动的服务。');
+      reset();
+    } catch (e) { say(e.message,true); }
+  };
+  el('copy').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(el('command').value);
+      el('copy').textContent = '已复制';
+    } catch {
+      el('command').select();
+      el('copy').textContent = '已选中，请手动复制';
+    }
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (busy || demo) return;
+    const data = Object.fromEntries(new FormData(form));
+    lock(true);
+    try {
+      if (!manual && !fingerprint) {
+        say('正在读取 SSH 主机指纹…');
+        const r = await send({op:'scan',host:data.host,port:data.port});
+        fingerprint = r.fingerprint;
+        el('fingerprint').textContent = fingerprint;
+        el('verify').hidden = false;
+        start.textContent = '指纹一致，确认安装';
+        say('');
+        lock(false);
+        return;
+      }
+      say(manual ? '正在生成命令…' : '正在连接新主机、安装服务并验证，等待期间请保留此页…');
+      el('verify').hidden = true;
+      data.op = manual ? 'command' : 'install';
+      if (!manual) {
+        data.secret = data.auth === 'key' ? key.value : pwd.value;
+        data.fingerprint = fingerprint;
+      }
+      pwd.value = key.value = '';
+      const r = await send(data);
+      job = r.job;
+      if (manual) {
+        el('command').value = r.command;
+        box.hidden = false;
+      }
+      attempts = 0;
+      check(job);
+    } catch (err) {
+      say(err.message + '。请核对后重试。', true);
+      reset();
+    }
+  };
+})();

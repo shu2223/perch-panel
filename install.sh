@@ -22,7 +22,7 @@ import tarfile
 import tempfile
 import urllib.request
 
-VERSION = "0.23.0"
+VERSION = "0.24.0"
 BASE = "https://github.com/shu2223/perch-panel/releases/download/v" + VERSION + "/"
 parser = argparse.ArgumentParser(description="Perch Ubuntu 安装向导")
 parser.add_argument("role", nargs="?", choices=["center", "agent"], default="center")

@@ -28,12 +28,18 @@ pub(super) struct Permit {
     pub name: String,
     pub level: Level,
     pub until: u64,
+    #[serde(default)]
+    pub installation: Option<String>,
+    #[serde(default)]
+    pub claimed: bool,
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Member {
     pub name: String,
     pub level: Level,
     pub pending: bool,
+    #[serde(default)]
+    pub installation: Option<String>,
     pub group: String,
     pub tags: Vec<String>,
     pub endpoint: Option<Endpoint>,
@@ -44,6 +50,7 @@ impl Member {
             name,
             level,
             pending,
+            installation: None,
             group: String::new(),
             tags: vec![],
             endpoint: None,
@@ -124,6 +131,8 @@ pub(super) struct Store {
     pub history: history::History,
     pub db: Connection,
     pub state: State,
+    // SSH work is local to this process. Never put credentials or stderr in the database.
+    pub installs: HashMap<String, (Instant, Option<String>)>,
     pub online: HashMap<String, Live>,
     pub slots: HashMap<String, RequestSlot>,
     pub level: Level,
@@ -183,6 +192,7 @@ impl Store {
             history,
             db,
             state,
+            installs: Default::default(),
             online: Default::default(),
             slots: Default::default(),
             level: level()?,

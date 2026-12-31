@@ -72,7 +72,7 @@ fn doc(title: &str, refresh: Option<u8>, body: Markup) -> Html<String> {
                     @if let Some(seconds)=refresh {meta http-equiv="refresh" content=(seconds);}
                     title {(title)" · Perch"}
                     link rel="icon" href="data:,";
-                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION"),"-nav3"));
+                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION"),"-nav4"));
                 }
                 body {(body)}
             }

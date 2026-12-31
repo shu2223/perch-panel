@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -212,8 +213,8 @@ def put(name, content):
     os.replace(f.name, UNITS / name)
 
 
-def verify(uid):
-    for _ in range(50):
+def verify(uid, require_connection=False):
+    for _ in range(90 if require_connection else 50):
         time.sleep(0.5)
         try:
             fd = os.open(CHECK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -228,14 +229,14 @@ def verify(uid):
             if (parent == "0" or f"PPid:\t{parent}\n" not in status
                     or Path(f"/proc/{pid}").stat().st_uid != uid or report["uid"] != uid):
                 continue
-            if report["host_ready"] and report["sampled"]:
+            if report["host_ready"] and report["sampled"] and (not require_connection or report["connected"]):
                 print(f"已核实 Agent 进程 UID {uid}，主机采样正常。")
                 print("Docker", report["docker"])
                 print("中心已确认在线。" if report["connected"] else "连接尚待核实，请在中心核对公钥、批准并检查在线状态。")
                 return
         except (OSError, KeyError, ValueError):
             pass
-    raise RuntimeError("未确认服务身份或首次采样。请检查 journalctl -u perch-agent")
+    raise RuntimeError("未确认服务身份、首次采样或要求的中心连接。请检查 journalctl -u perch-agent")
 
 
 def run(args):
@@ -260,7 +261,7 @@ def run(args):
                     "系统服务缺失或与已有安装冲突")
     ticket = None
     if args.install:
-        ticket = getpass.getpass("粘贴中心签发的一次性邀请 JSON（输入隐藏） ")
+        ticket = sys.stdin.readline() if args.enroll else getpass.getpass("粘贴中心签发的一次性邀请 JSON（输入隐藏） ")
         invitation = json.loads(ticket)
         leader = invitation["leader"]
         require(re.fullmatch("[0-9a-fA-F]{64}", invitation["code"]), "邀请格式错误")
@@ -275,7 +276,8 @@ def run(args):
     if previous == "full" and level != "full":
         print("降权会停止 root 服务，不撤销已执行的变更。")
     confirm = "ROOT" if level == "full" else level.upper()
-    require(input(f"确认目标、已核验安装包和权限，输入 {confirm} ").strip() == confirm, "已取消")
+    if not args.enroll:
+        require(input(f"确认目标、已核验安装包和权限，输入 {confirm} ").strip() == confirm, "已取消")
     if not ticket:
         require(input("与可信中心独立核对两端公钥，确认继续输入 MATCH ").strip() == "MATCH", "已取消")
     user = runtime_user() if level != "full" else pwd.getpwnam("root")
@@ -329,7 +331,7 @@ def run(args):
         system("daemon-reload")
         system("enable", "--now", SERVICE)
         print("Agent 公钥", node, flush=True)
-        verify(user.pw_uid)
+        verify(user.pw_uid, require_connection=args.enroll)
     except BaseException:
         if switched:
             for unit in (SERVICE, SOCKET, READER):
@@ -367,6 +369,7 @@ def main():
     parser = argparse.ArgumentParser(description="安装、迁移或切换本机 Agent 权限，保留配对")
     parser.add_argument("level", choices=["read", "standard", "full"])
     parser.add_argument("--install", action="store_true")
+    parser.add_argument("--enroll", action="store_true", help="仅新装，从标准输入接收已授权的配对信息")
     parser.add_argument("--user", help="旧版用户服务的原安装账户")
     parser.add_argument("--binary", type=Path, default=SOURCE / "perch-panel")
     parser.add_argument("--port", type=int, default=8787)
@@ -375,6 +378,7 @@ def main():
     parser.add_argument("--candidate", action="store_true")
     args = parser.parse_args()
     require(os.geteuid() == 0 and 0 < args.port <= 65535, "需要管理员权限及有效端口")
+    require(not args.enroll or (args.install and not args.user and not args.candidate), "自动接入仅适用于新主机")
     if args.candidate or args.bind or args.address:
         require(args.install and args.level == "full" and args.bind and args.address, "候选需首次完全权限安装并提供双地址")
     os.umask(0o077)

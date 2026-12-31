@@ -3,9 +3,35 @@ import contextlib
 import json
 import pathlib
 import tempfile
+from urllib.parse import parse_qs
 
 from playwright.sync_api import sync_playwright
 from fleet import Node, until
+
+
+def check_ssh_form(page):
+    # Simulate the SSH endpoint only. The real handshake is exercised separately on Linux.
+    requests = []
+    def reply(route):
+        data = parse_qs(route.request.post_data or "")
+        requests.append(data)
+        response = {"scan": {"fingerprint": "SHA256:example"}, "install": {"job": "job1"},
+                    "status": {"state": "failed", "message": "SSH 登录失败", "paired": False}}
+        route.fulfill(json=response[data["op"][0]])
+
+    page.route("**/fleet/add", reply)
+    page.locator("#ssh input[name=host]").fill("192.0.2.7")
+    page.locator("#pwd input").fill("test-only")
+    page.locator("#start").click()
+    page.locator("#fingerprint").wait_for()
+    assert set(requests[0]) == {"op", "host", "port"}
+    page.locator("#start").click()
+    page.get_by_text("SSH 登录失败", exact=False).wait_for()
+    assert requests[1]["secret"] == ["test-only"] and requests[1]["level"] == ["read"]
+    assert requests[1]["fingerprint"] == ["SHA256:example"]
+    assert set(requests[2]) == {"op", "job"}
+    assert page.locator("#pwd input").input_value() == "" and page.locator("#start").is_enabled()
+    page.unroute("**/fleet/add", reply)
 
 
 def check(root, stack):
@@ -27,7 +53,26 @@ def check(root, stack):
         page.locator('aside a[href="/fleet"]').click()
         assert "模拟数据" not in page.locator("body").inner_text()
         assert page.locator("a.node-line").count() == 1
+        page.get_by_text("添加主机", exact=True).click()
+        assert page.locator("#pwd").is_visible() and not page.locator("#key").is_visible()
+        check_ssh_form(page)
+        page.locator("#ssh select").select_option("key")
+        assert page.locator("#key").is_visible() and not page.locator("#pwd").is_visible()
+        page.locator("#manual").click()
+        assert not page.locator("#ssh").is_visible()
+        page.locator("#enroll input[name=name]").fill("test-command")
+        page.locator("#start").click()
+        page.locator("#copy").wait_for()
+        assert len(page.locator("#command").input_value()) < 4096
+        page.locator("#cancel").click()
+        page.locator("#copy").wait_for(state="hidden")
+        for width in (390, 1440):
+            page.set_viewport_size({"width":width, "height":900})
+            page.locator("#auto").click()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.goto(a.origin + "/fleet")
         page.get_by_text("接入与管理", exact=True).click()
+        page.get_by_text("手动配对 · 兼容旧版", exact=True).click()
         assert page.locator('#invite option').all_text_contents() == ["只读权限", "标准权限", "完全权限"]
         assert "整机控制权" in page.locator("main").inner_text()
         page.locator('#invite input[name=name]').fill("tokyo")

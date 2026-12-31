@@ -13,6 +13,8 @@ use axum::{
 };
 use maud::{Html, html};
 
+mod add;
+pub(crate) use add::form as add_form;
 mod remote;
 mod updates;
 pub(crate) use updates::notice;
@@ -29,6 +31,12 @@ pub(super) fn routes() -> Router<App> {
             get(updates::show)
                 .post(updates::submit)
                 .layer(DefaultBodyLimit::max(32768)),
+        )
+        .route(
+            "/fleet/add",
+            get(add::show)
+                .post(add::submit)
+                .layer(DefaultBodyLimit::max(65536)),
         )
         .route("/fleet", get(index))
         .route("/fleet/servers", get(index))
@@ -209,7 +217,7 @@ async fn render(app: &App, f: &Fleet, path: &str, params: &Params) -> Result<Res
     Ok(page(
         i,
         html! {
-            div.row.title{h1{(NAV[i].1)}a.control href=(path){(ui::icon("refresh"))"刷新"}}
+            div.row.title{h1{(NAV[i].1)}@if i<=1{a.primary href="/fleet/add"{"添加主机"}}a.control href=(path){(ui::icon("refresh"))"刷新"}}
             @if matches!(i,0|1|4){(crate::access::badge(app.node.ops.access.level()))}
             @if all.len()>nodes.len(){a.item href="/fleet/servers#pending"{(all.len()-nodes.len())" 台待核对公钥"}}
             (body)
@@ -284,8 +292,8 @@ fn enrollment(all: &[Value]) -> Html {
                 }
             }
         }
-        section.panel.live-panel{
-            h2{"接入服务器"}
+        details.panel.live-panel{
+            summary{"手动配对 · 兼容旧版"}
             p.warn{"标准权限可通过 Docker 取得整机控制权。完全权限会持续以 root 运行，需目标机管理员确认。"}
             p{"只读权限可查看容器、统计和日志，日志可能含敏感信息。标准权限允许管理 Docker 与已授权业务。完全权限让 Agent 持续以 root 运行。中心与目标主机取较低授权。"}
             form.stack id="invite" method="post" action="/fleet/action"{

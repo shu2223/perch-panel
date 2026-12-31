@@ -261,6 +261,7 @@ mod leadership;
 mod rollout;
 mod store;
 mod update;
+pub(crate) use web::add_form;
 pub(crate) use web::notice as update_notice;
 mod wire;
 use crate::host::unix_seconds as now;

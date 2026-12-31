@@ -111,10 +111,48 @@ fn enroll(db: &mut Store, h: &Hello) -> Result<()> {
             .remove(&code)
             .filter(|t| t.until >= now())
             .context("凭据已失效")?;
-        let mut node = Member::new(ticket.name, ticket.level, true);
+        if ticket.installation.is_some() {
+            ensure!(
+                ticket.claimed
+                    && h.endpoint.is_none()
+                    && h.level == ticket.level
+                    && h.epoch == s.epoch,
+                "安装授权不匹配"
+            );
+        }
+        let mut node = Member::new(ticket.name, ticket.level, ticket.installation.is_none());
+        node.installation = ticket.installation;
         node.endpoint = addr;
         s.directory.members.insert(h.id.clone(), node);
         Ok(())
+    })
+}
+// Exchange a single-use installer credential for a different, short-lived join
+// credential. Neither the command nor its digest can sign in as an Agent.
+fn bootstrap(shared: &Shared, code: &str, native: bool) -> Result<Value> {
+    let mut db = shared.lock().unwrap();
+    ensure!(db.state.primary() && code.len() == 64, "安装授权无效");
+    let key = digest(code);
+    ensure!(
+        db.state
+            .permits
+            .get(&key)
+            .is_some_and(|p| p.installation.is_some() && !p.claimed && p.until >= now()),
+        "安装授权失效"
+    );
+    db.change(|s| {
+        let mut permit = s.permits.remove(&key).context("安装已取消")?;
+        permit.claimed = true;
+        let level = permit.level;
+        let code = random();
+        s.permits.insert(digest(&code), permit);
+        Ok(
+            json!({"ticket":Invitation{leader:s.leader.clone(), epoch:s.epoch, code},
+            "native":native,"level":level,"version":env!("CARGO_PKG_VERSION"),
+            "installer":include_str!("../../deploy/enroll-install.py"),
+            "helper":include_str!("../../deploy/agent-access.py"),
+            "reader":include_str!("../../deploy/docker-read.py")}),
+        )
     })
 }
 async fn server(socket: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<()> {
@@ -122,7 +160,23 @@ async fn server(socket: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<(
     let mut stream = timeout(WAIT, tls.accept(socket)).await??;
     let challenge = format!("perch/v1/{}", random());
     write(&mut stream, &challenge).await?;
-    let h: Hello = read(&mut stream, 16384).await?;
+    let first: Value = read(&mut stream, 16384).await?;
+    if let Some(code) = first["bootstrap"].as_str() {
+        let native = cfg!(target_os = "linux") && first["arch"] == std::env::consts::ARCH;
+        let manifest = bootstrap(&shared, code, native)?;
+        write(&mut stream, &manifest).await?;
+        if native {
+            timeout(Duration::from_secs(180), async {
+                let mut exe = tokio::fs::File::open("/proc/self/exe").await?;
+                stream.write_u64(exe.metadata().await?.len()).await?;
+                tokio::io::copy(&mut exe, &mut stream).await?;
+                stream.flush().await
+            })
+            .await??;
+        }
+        return Ok(());
+    }
+    let h: Hello = serde_json::from_value(first)?;
     let channel = stream.get_ref().1.export_keying_material(
         [0u8; 32],
         b"EXPORTER-perch-v1",

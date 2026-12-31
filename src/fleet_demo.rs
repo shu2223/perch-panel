@@ -178,6 +178,7 @@ pub fn routes(root: Router, center: App) -> Router {
         .route("/scenario/{mode}", post(scenario))
         .route("/fleet", get(overview))
         .route("/fleet/servers", get(servers))
+        .route("/fleet/add",get(||async{page(1,crate::fleet::add_form("10.0.0.1:9443",true))}))
         .route("/fleet/alerts", get(alerts))
         .route("/fleet/jobs", get(jobs))
         .route("/fleet/settings", get(settings))
@@ -267,7 +268,7 @@ async fn overview(State(f): State<Fleet>) -> Response {
     page(
         0,
         html! {
-            div.row.title{h1{"群集概览"} a.control href="/fleet"{(icon("refresh"))"刷新"}}
+            div.row.title{h1{"群集概览"} a.primary href="/fleet/add"{"添加主机"} a.control href="/fleet"{(icon("refresh"))"刷新"}}
             (crate::access::badge(f.0[0].node.ops.access.level()))
             div.fleet-stats{
                 @for (label,n,url) in [("已接入",f.0.len()+1,"/fleet/servers"),("在线",f.0.len(),"/fleet/servers?q=%E5%9C%A8%E7%BA%BF"),("离线",1,"/fleet/offline"),("服务异常主机",failed,"/fleet/alerts")]{
@@ -288,7 +289,7 @@ async fn servers(State(f): State<Fleet>, Query(find): Query<Find>) -> Response {
     page(
         1,
         html! {
-            div.row.title{h1{"服务器"}a.control href="/fleet/settings"{"接入说明"}}
+            div.row.title{h1{"服务器"}a.primary href="/fleet/add"{"添加主机"}}
             form.directory-query action="/fleet/servers" role="search"{
                 input name="q" type="search" value=(&find.q) maxlength="64" placeholder="搜索名称、地区、身份或连接状态" aria-label="查找服务器";
                 button.control{"搜索"} @if !find.q.is_empty(){a.control href="/fleet/servers"{"清除"}}
@@ -328,7 +329,7 @@ async fn settings() -> Response {
                 p{"这台服务器提供登录入口，也管理自身。更改面板服务或连接设置可能中断所有主机的管理入口。"}
                 div.buttons{a.control href="/nodes/sg/system/panel"{"面板管理"}a.control href="/nodes/sg/system/access"{"登录与安全"}}
             }
-            section.panel{h2{"接入其他服务器"}p{"真实接入计划由远端 Agent 主动连接管理中心。当前仅演示四台模拟主机，不生成凭据，也不会连接外部服务器。"}}
+            section.panel{h2{"接入其他服务器"}p{"正式版可通过 SSH 自动安装，也可复制一条命令。当前仅演示四台模拟主机，不生成凭据，也不会连接外部服务器。"}}
         },
     )
 }

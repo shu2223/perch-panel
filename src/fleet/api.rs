@@ -102,7 +102,7 @@ pub(super) async fn handle(
             .into_response(),
     }
 }
-fn valid(name: &str) -> bool {
+pub(super) fn valid(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
 }
 fn targets(s: &State, ids: &[String]) -> Result<()> {
@@ -324,6 +324,8 @@ pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value>
                                 name,
                                 level,
                                 until: now() + 600,
+                                installation: None,
+                                claimed: false,
                             },
                         );
                         return Ok(serde_json::to_value(Invitation {
