@@ -220,6 +220,15 @@ async fn render(app: &App, f: &Fleet, path: &str, params: &Params) -> Result<Res
             div.row.title{h1{(NAV[i].1)}@if i<=1{a.primary href="/fleet/add"{"添加主机"}}a.control href=(path){(ui::icon("refresh"))"刷新"}}
             @if matches!(i,0|1|4){(crate::access::badge(app.node.ops.access.level()))}
             @if all.len()>nodes.len(){a.item href="/fleet/servers#pending"{(all.len()-nodes.len())" 台待核对公钥"}}
+            @if i <= 1 && !rows(&data["unauthorized"]).is_empty() {
+                section.panel.live-panel {
+                    h2{"原主机尝试重连，当前无接入授权"}
+                    p.warn{"最近 5 分钟内，以下公钥有历史监控记录，但已不在成员名单中。中心已拒绝连接。若曾主动撤销，请保持隔离。"}
+                    @for id in rows(&data["unauthorized"]) {code{(id.as_str().unwrap_or_default())}}
+                    a.control href="/fleet/jobs#audit"{"核对中心审计"}
+                    p{"如需恢复，先核实原公钥和权限。保留原状态目录，从服务器列表展开手动配对，勿重复安装。"}
+                }
+            }
             (body)
         },
     ))
@@ -287,6 +296,8 @@ fn enrollment(all: &[Value]) -> Html {
                     strong{(text(n,"name"))" · "(text(n,"policy"))}
                     code{(text(n,"id"))}
                     input type="hidden" name="id" value=(text(n,"id"));
+                    input type="hidden" name="name" value=(text(n,"name"));
+                    input type="hidden" name="pending" value="true";
                     (confirm("已通过独立渠道核对目标和完整公钥"))
                     div.buttons{button.primary name="op" value="approve"{"批准接入"} button.control name="op" value="revoke"{"拒绝接入"}}
                 }
@@ -294,6 +305,7 @@ fn enrollment(all: &[Value]) -> Html {
         }
         details.panel.live-panel{
             summary{"手动配对 · 兼容旧版"}
+            p.warn{"恢复原主机前请先备份。核对主机名和原授权上限，不确定时先选只读。新邀请不会恢复原分组和标签。"}
             p.warn{"标准权限可通过 Docker 取得整机控制权。完全权限会持续以 root 运行，需目标机管理员确认。"}
             p{"只读权限可查看容器、统计和日志，日志可能含敏感信息。标准权限允许管理 Docker 与已授权业务。完全权限让 Agent 持续以 root 运行。中心与目标主机取较低授权。"}
             form.stack id="invite" method="post" action="/fleet/action"{
@@ -313,7 +325,19 @@ fn enrollment(all: &[Value]) -> Html {
                     (agent_access(n))
                     label{"中心上限"(levels(text(n,"policy")))}
                     (confirm("已核对主机和本次变更的影响"))
-                    div.buttons{button.control name="op" value="policy"{"保存上限"}button.control name="op" value="revoke"{"撤销接入"}}
+                    div.buttons{button.control name="op" value="policy"{"保存上限"}}
+                }
+                details {
+                    summary{"撤销接入 · "(text(n,"name"))}
+                    form.stack method="post" action="/fleet/action"{
+                        p.warn{"撤销后立即停止管理和监控同步。远端业务继续运行，历史数据按保留策略清理。仅排查掉线时请勿撤销。"}
+                        code{(text(n,"id"))}
+                        input type="hidden" name="id" value=(text(n,"id"));
+                        input type="hidden" name="pending" value="false";
+                        label{"输入完整主机名 "(text(n,"name"))" 确认" input required name="name" autocomplete="off";}
+                        (confirm("确认移除此主机授权，恢复时需要重新配对"))
+                        button.control name="op" value="revoke"{"确认撤销接入"}
+                    }
                 }
             }
         }
@@ -413,14 +437,19 @@ async fn submit(app: App, f: Fleet, input: Vec<(String, String)>) -> Result<Resp
             level: level()?,
         },
         "approve" => Op::Approve { id },
-        "revoke" => Op::Revoke { id },
+        "revoke" => Op::Revoke {
+            id,
+            name: field("name").into(),
+            pending: field("pending").parse().context("请刷新后核对接入状态")?,
+            confirm: true,
+        },
         "policy" => Op::Policy {
             id,
             level: level()?,
         },
         _ => bail!("不支持的操作"),
     };
-    let res = api::handle(WebState(app), Extension(f), axum::Json(op)).await;
+    let res = api::submit(app, f, op, "web").await;
     let status = res.status();
     let bytes = to_bytes(res.into_body(), 40 * 1024 * 1024).await?;
     if !status.is_success() {
@@ -478,7 +507,8 @@ async fn submit(app: App, f: Fleet, input: Vec<(String, String)>) -> Result<Resp
                 h1{"接入 "(field("name"))}
                 div.warn{"邀请含密钥，仅可使用一次，10 分钟有效。请私密传递，使用后清空剪贴板，切勿放进命令行参数。"}
                 section.panel.live-panel{
-                    h2{"在目标服务器上安装 Agent"}
+                    h2{"首次安装 Agent"}
+                    p.warn{"原主机恢复请跳过安装。确认原授权已缺失，停止目标 Agent 后，在原运行账户和原 PERCH_FLEET_DIR 下运行支持恢复的 perch-panel --fleet-repair，通过标准输入传入下方邀请并结束输入。重启 Agent，核对原公钥后批准，复查历史和待同步数量。旧版不支持时保留原目录，勿重新初始化。"}
                     p{"在目标机用普通用户运行已核验安装包中的命令，按提示通过 sudo 确认系统服务和权限，再粘贴邀请。默认只读。"}
                     pre{"python3 fleet-install.py agent --level "(field("level"))}
                     textarea readonly rows="6" aria-label="一次性邀请"{(v.to_string())}
@@ -493,6 +523,15 @@ async fn submit(app: App, f: Fleet, input: Vec<(String, String)>) -> Result<Resp
 
 fn stage(s: &str) -> &str {
     match s {
+        "invite" => "生成手动邀请",
+        "install" => "生成安装授权",
+        "enroll" => "登记主机身份",
+        "approve" => "批准接入",
+        "policy" => "变更授权上限",
+        "reject" => "拒绝接入申请",
+        "revoke" => "撤销主机授权",
+        "missing_member" => "原主机重连时缺少授权",
+        "requested" => "已请求执行",
         "unknown" => "结果未知",
         "rejected" => "已拒绝或失败",
         "review" => "需复核",
@@ -566,7 +605,20 @@ async fn jobs(app: &App, f: &Fleet, nodes: &[&Value]) -> Result<Html> {
                 }
             }
         }
-        details.panel.live-panel{summary{"中心审计 · 最近 200 条"}@for e in rows(&events){pre{(e.to_string())}}}
+        details.panel.live-panel id="audit"{summary{"中心审计 · 最近 200 条"}
+            p{"操作入口不能证明具体操作者。原主机重连被拒时，请核对之前的撤销记录和公钥。"}
+            @for e in rows(&events){
+                @let entry=&e["entry"];
+                strong{(ui::date(e["ts"].as_u64().unwrap_or(0)))" · "(stage(text(entry,"stage")))" "(text(entry,"name"))}
+                @match text(entry,"source"){
+                    "web" => {span{" · 管理网页"}},
+                    "api" => {span{" · 管理接口"}},
+                    "agent" => {span{" · Agent 连接"}},
+                    _ => {}
+                }
+                pre{(e.to_string())}
+            }
+        }
     })
 }
 async fn settings(app: &App, f: &Fleet, data: &Value, nodes: &[&Value]) -> Result<Html> {

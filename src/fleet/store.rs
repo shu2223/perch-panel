@@ -134,6 +134,8 @@ pub(super) struct Store {
     // SSH work is local to this process. Never put credentials or stderr in the database.
     pub installs: HashMap<String, (Instant, Option<String>)>,
     pub online: HashMap<String, Live>,
+    // Verified former hosts only. Never use these observations for authorization.
+    pub unauthorized: BTreeMap<String, Instant>,
     pub slots: HashMap<String, RequestSlot>,
     pub level: Level,
     pub _lock: fs::File,
@@ -194,21 +196,37 @@ impl Store {
             state,
             installs: Default::default(),
             online: Default::default(),
+            unauthorized: Default::default(),
             slots: Default::default(),
             level: level()?,
             _lock: lock,
         })
     }
     pub fn change<T>(&mut self, f: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
+        self.change_logged(None, f)
+    }
+    pub fn change_logged<T>(
+        &mut self,
+        event: Option<Value>,
+        f: impl FnOnce(&mut State) -> Result<T>,
+    ) -> Result<T> {
         let mut next = self.state.clone();
         let result = f(&mut next)?;
         if next.primary() {
             next.directory.revision += 1;
         }
-        self.db.execute(
+        let tx = self.db.transaction()?;
+        let updated = tx.execute(
             "UPDATE local SET doc=? WHERE id=1",
             [serde_json::to_string(&next)?],
         )?;
+        ensure!(updated == 1, "未找到本机状态，变更未保存");
+        if let Some(mut event) = event {
+            event["revision"] = json!(next.directory.revision);
+            event["epoch"] = json!(next.epoch);
+            Self::write_audit(&tx, event)?;
+        }
+        tx.commit()?;
         self.state = next;
         Ok(result)
     }
@@ -224,11 +242,14 @@ impl Store {
                 .is_some_and(|m| !m.pending)
     }
     pub fn audit(&self, event: Value) -> Result<()> {
-        self.db.execute(
+        Self::write_audit(&self.db, event)
+    }
+    fn write_audit(db: &Connection, event: Value) -> Result<()> {
+        db.execute(
             "INSERT INTO audit(ts,entry) VALUES(?,?)",
             params![now() as i64, event.to_string()],
         )?;
-        self.db.execute(
+        db.execute(
             "DELETE FROM audit WHERE seq<=(SELECT max(seq)-10000 FROM audit)",
             [],
         )?;
@@ -239,6 +260,32 @@ pub(super) fn command(arg: &str) -> Result<()> {
     let mut input = String::new();
     if arg != "--fleet-init" {
         std::io::stdin().take(16384).read_to_string(&mut input)?;
+    }
+    if arg == "--fleet-repair" {
+        let ticket: Invitation = serde_json::from_str(input.trim()).context("邀请格式无效")?;
+        ensure!(
+            ticket.code.len() == 64 && ticket.code.bytes().all(|b| b.is_ascii_hexdigit()),
+            "配对码无效"
+        );
+        let mut db = Store::open()?;
+        let s = &db.state;
+        ensure!(
+            s.leader.id != s.id
+                && s.transfer.is_none()
+                && s.directory.members.is_empty()
+                && s.fallback.as_ref().is_none_or(|ep| ep.id != s.id),
+            "仅支持普通 Agent，中心或备用机请先核对移交状态"
+        );
+        ensure!(
+            s.leader == ticket.leader && s.epoch == ticket.epoch,
+            "中心身份、地址或任期不一致，请核对原中心"
+        );
+        db.change_logged(Some(json!({"stage":"repair","id":s.id})), |s| {
+            s.pairing = Some(ticket.code);
+            Ok(())
+        })?;
+        println!("{}", db.state.id);
+        return Ok(());
     }
     let (lock, db) = db()?;
     let key = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())

@@ -30,8 +30,8 @@ fn issue(f: &Fleet, name: String, level: Level) -> Result<(String, String)> {
         "pin":format!("{:x}",Sha256::digest(B64.decode(&db.state.cert)?)),
         "code":code
     }))?);
-    db.audit(json!({"op":"install","name":name,"level":level}))?;
-    db.change(|s| {
+    let event = json!({"op":"install","stage":"install","name":name,"level":level,"source":"web"});
+    db.change_logged(Some(event), |s| {
         ensure!(s.primary(), "管理权已移交");
         s.permits.retain(|_, p| p.until >= now());
         ensure!(s.permits.len() < 64, "待使用的邀请过多，请稍后再试");

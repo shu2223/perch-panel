@@ -3107,7 +3107,7 @@ async fn account_migration_is_bound_to_the_origin_session_and_current_file() {
         send(
             &app,
             url,
-            Some(&form.replace("temporary-sample", "bad")),
+            Some(&form.replace("temporary-sample", "")),
             ORIGIN,
             &sid
         )

@@ -252,7 +252,7 @@ def test(root, stack):
     b.start()
     until(lambda: a.peer(b.id)["online"])
     print("standby, fencing, recovery and old primary rejoin OK", flush=True)
-    a.api("revoke", id=b.id)
+    a.api("revoke", id=b.id, name=a.peer(b.id)["name"], pending=False, confirm=True)
     until(lambda: not a.peer(b.id))
     d = Node(root, "d")
     stack.callback(d.stop)
@@ -272,6 +272,60 @@ def test(root, stack):
     print("local read-only policy OK", flush=True)
 
 
+def recovery(root, stack):
+    import sqlite3
+    center, agent = Node(root, "center"), Node(root, "agent", "read")
+    for node in (center, agent):
+        stack.callback(node.stop)
+    center.id = center.cli("--fleet-init")
+    center.start()
+    until(center.login)
+    name = "edge"
+    center.add(agent, name, "read")
+    original = until(lambda: center.api("history", id=agent.id)["samples"])
+    revoke = dict(id=agent.id, name=name, pending=False, confirm=True)
+    assert center.post("/api/fleet", json.dumps(dict(op="revoke", id=agent.id)))[0] == 422
+    for change in (dict(name="other"), dict(pending=True), dict(confirm=False)):
+        center.api("revoke", ok=False, **(revoke | change))
+    assert center.peer(agent.id)["online"]
+    with contextlib.closing(sqlite3.connect(center.dir / "fleet.sqlite")) as db:
+        db.execute("CREATE TRIGGER fail BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT,'full'); END")
+        center.api("revoke", ok=False, **revoke)
+        db.execute("DROP TRIGGER fail")
+    center.stop()
+    center.start()
+    until(center.login)
+    until(lambda: center.peer(agent.id).get("online"))
+    center.api("revoke", **revoke)
+    time.sleep(3)
+    assert not center.peer(agent.id)
+    until(lambda: agent.id in center.info()["unauthorized"])
+    events = [e["entry"] for e in center.api("audit")]
+    assert sum(e.get("stage") == "revoke" and e["id"] == agent.id for e in events) == 1
+    assert sum(e.get("stage") == "missing_member" for e in events) == 1
+    def backlog():
+        with contextlib.closing(sqlite3.connect(agent.dir / "metrics.sqlite")) as db:
+            return db.execute("SELECT ts FROM history WHERE pending=1").fetchone()
+    queued = until(backlog)[0]
+    agent.stop()
+    ticket = center.api("invite", name=name, level="read")
+    wrong = dict(ticket, leader=dict(ticket["leader"], cert="wrong"))
+    agent.cli("--fleet-repair", json.dumps(wrong), ok=False)
+    assert agent.cli("--fleet-repair", json.dumps(ticket)) == agent.id
+    agent.start()
+    until(lambda: center.peer(agent.id).get("pending"))
+    assert agent.id not in center.info()["unauthorized"]
+    assert not center.peer(agent.id)["online"] and backlog()
+    center.api("approve", id=agent.id)
+    until(lambda: center.peer(agent.id)["online"] and not backlog())
+    stamps = {s["ts"] for s in center.api("history", id=agent.id)["samples"]}
+    assert {original[0]["ts"], queued} <= stamps
+    assert ticket["code"] not in json.dumps(center.api("audit"))
+    print("revocation, atomic audit, original identity and backlog recovery OK", flush=True)
+
+
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+        recovery(pathlib.Path(tmp), stack)
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         test(pathlib.Path(tmp), stack)

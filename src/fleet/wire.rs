@@ -104,8 +104,30 @@ fn enroll(db: &mut Store, h: &Hello) -> Result<()> {
         return Ok(());
     }
     ensure!(db.state.transfer.is_none(), "移交中");
-    let code = digest(h.code.as_deref().context("未配对")?);
-    db.change(|s| {
+    let Some(code) = h.code.as_deref() else {
+        // The TLS channel proof has been checked. Suppress repeated retries and
+        // avoid persisting arbitrary new identities sent to the public listener.
+        let recent = Duration::from_secs(300);
+        if let Some(last) = db
+            .unauthorized
+            .get_mut(&h.id)
+            .filter(|last| last.elapsed() < recent)
+        {
+            *last = Instant::now();
+        } else if db.state.primary() && db.history.latest(&h.id)?.is_some() {
+            db.unauthorized.retain(|_, last| last.elapsed() < recent);
+            if db.unauthorized.len() < 128 {
+                db.audit(json!({"stage":"missing_member","id":h.id,"revision":db.state.directory.revision,"epoch":db.state.epoch,"source":"agent"}))?;
+                db.unauthorized.insert(h.id.clone(), Instant::now());
+            }
+        }
+        bail!("未配对");
+    };
+    let code = digest(code);
+    let permit = db.state.permits.get(&code).context("凭据已失效")?;
+    let event = json!({"stage":"enroll","id":h.id,"source":"agent","name":permit.name,
+        "level":permit.level,"pending":permit.installation.is_none()});
+    db.change_logged(Some(event), |s| {
         let ticket = s
             .permits
             .remove(&code)
@@ -191,6 +213,7 @@ async fn server(socket: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<(
     {
         let mut db = shared.lock().unwrap();
         enroll(&mut db, &h)?;
+        db.unauthorized.remove(&h.id);
         // A reconnect never inherits the previous session's unsent operation.
         db.slots.remove(&h.id);
         db.online.insert(
@@ -377,7 +400,11 @@ async fn connect(shared: &Shared, app: &App, ep: &Endpoint) -> Result<()> {
         Hello {
             id: s.id.clone(),
             proof: B64.encode(s.key()?.sign(&channel)),
-            code: s.pairing.clone(),
+            code: if ep == &s.leader {
+                s.pairing.clone()
+            } else {
+                None
+            },
             endpoint: s.endpoint(),
             level: db.level,
             epoch: s.epoch,

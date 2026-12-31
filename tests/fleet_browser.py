@@ -183,6 +183,24 @@ def check(root, stack):
         page.goto(prefix + "/system")
         assert "系统信息" in page.locator("main").inner_text()
         print("read restriction, offline status and reconnection OK")
+        page.goto(a.origin + "/fleet/servers")
+        assert policy.locator('button[value="revoke"]').count() == 0
+        for name in ("wrong", "tokyo"):
+            page.get_by_text("撤销接入 · tokyo", exact=True).click()
+            revoke = page.locator('form:has(button[value="revoke"])')
+            revoke.locator('input[name="name"]').fill(name)
+            revoke.locator('input[name="confirm"]').check()
+            revoke.locator("button").click()
+            if name == "wrong":
+                assert "确认信息与当前主机不符" in page.locator("main").inner_text()
+                assert a.peer(b.id)["online"]
+                page.goto(a.origin + "/fleet/servers")
+        until(lambda: b.id in a.info()["unauthorized"])
+        page.goto(a.origin + "/fleet/servers")
+        assert "当前无接入授权" in page.locator("main").inner_text()
+        assert any(e["entry"].get("stage") == "revoke" and e["entry"]["source"] == "web"
+                   for e in a.api("audit"))
+        print("separate revoke confirmation, web audit and denied reconnect OK")
         browser.close()
 
 

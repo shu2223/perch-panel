@@ -11,7 +11,7 @@ use subtle::ConstantTimeEq;
 
 const PREFIX: &str = "PERCH ACCOUNT 1\n";
 const STORAGE: &str = "登录文件不可安全更新。请检查绝对路径、文件归属、0600 权限和私有目录，核对服务器文件是否已变更。";
-pub(super) const INVALID: &str = "用户名需为 3–32 位英文字母、数字或 . _ -。请重复输入相同的新密码，至少 15 个字符、最多 256 字节，不得全为空白或复用当前凭据。";
+pub(super) const INVALID: &str = "用户名需为 3–32 位英文字母、数字或 . _ -。请检查新密码和确认密码。";
 type ResultOf<T> = Result<T, &'static str>;
 
 // V1 fixes all Argon2 parameters, so a damaged file cannot request unbounded work.
@@ -222,7 +222,6 @@ fn update(gate: &Gate, session: &str, form: Change) -> ResultOf<()> {
         )
     };
     if !valid_name(&form.username)
-        || form.password.chars().count() < 15
         || form.password.len() > 256
         || form.password.trim().is_empty()
         || form.password != form.repeat

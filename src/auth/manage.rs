@@ -288,10 +288,10 @@ fn account_form(account: Option<&account::Account>) -> Markup {
                 input name="username" autocomplete="username" required minlength="3" maxlength="32" value=(account.map_or("",|a|&a.username));}
             label{(if enabled{"当前密码"}else{"当前访问密钥"})
                 input type="password" required autocomplete="current-password" name="current";}
-            label{"新密码 · 至少 15 个字符，最多 256 字节，建议使用密码管理器"
-                input type="password" required autocomplete="new-password" name="password" minlength="15";}
+            label{"新密码"
+                input type="password" required autocomplete="new-password" name="password";}
             label{"再次输入新密码"
-                input type="password" required autocomplete="new-password" name="repeat" minlength="15";}
+                input type="password" required autocomplete="new-password" name="repeat";}
             @if account.is_none_or(|a|a.recovery.is_some()){
                 p{"保留原密钥时，仅可停服后在服务器执行 --recover-login 恢复。若怀疑泄露，请撤销。"}
                 label{input type="checkbox" name="revoke" value="yes";" 永久撤销原密钥的离线恢复资格（需自行保管备份）"}

@@ -329,7 +329,7 @@ pub(crate) fn command(arg: &str) -> Result<()> {
         "--fleet-arm" => leadership::arm(),
         "--fleet-takeover-fenced" => leadership::recover(false),
         "--fleet-follow" => leadership::recover(true),
-        "--fleet-init" | "--fleet-join" => store::command(arg),
+        "--fleet-init" | "--fleet-join" | "--fleet-repair" => store::command(arg),
         _ => bail!("不支持的管理命令"),
     }
 }

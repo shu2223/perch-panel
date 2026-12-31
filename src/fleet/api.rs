@@ -38,6 +38,9 @@ pub(super) enum Op {
     },
     Revoke {
         id: String,
+        name: String,
+        pending: bool,
+        confirm: bool,
     },
     Label {
         ids: Vec<String>,
@@ -79,8 +82,16 @@ pub(super) enum Op {
 }
 pub(super) async fn handle(
     WebState(app): WebState<App>,
-    Extension(Fleet(shared, barrier)): Extension<Fleet>,
+    Extension(f): Extension<Fleet>,
     Json(op): Json<Op>,
+) -> Response {
+    submit(app, f, op, "api").await
+}
+pub(super) async fn submit(
+    app: App,
+    Fleet(shared, barrier): Fleet,
+    op: Op,
+    source: &'static str,
 ) -> Response {
     let _exclusive = if matches!(op, Op::Migrate { .. }) {
         let Ok(hold) = barrier.try_acquire_many(super::PARALLEL - 1) else {
@@ -93,7 +104,7 @@ pub(super) async fn handle(
     } else {
         None
     };
-    match process(&app, &shared, op).await {
+    match process_from(&app, &shared, op, source).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => (
             StatusCode::BAD_REQUEST,
@@ -116,6 +127,9 @@ fn targets(s: &State, ids: &[String]) -> Result<()> {
     Ok(())
 }
 pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value> {
+    process_from(app, shared, op, "internal").await
+}
+async fn process_from(app: &App, shared: &Shared, op: Op, source: &'static str) -> Result<Value> {
     if crate::access::root() && std::env::var_os("PERCH_CENTER_SYSTEM").is_some() {
         ensure!(
             !matches!(op, Op::Migrate { .. }),
@@ -281,8 +295,17 @@ pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value>
                 nodes.push(json!({"id":id,"name":m.name,"group":m.group,"tags":m.tags,"level":level,"policy":m.level,
         "online":local||db.active(id),"pending":m.pending,"center":local,"info":info,"candidate":m.endpoint.is_some() && info["armed"]==true && level==Some(Level::Full),"synchronized":leadership::ready(&db,id),"following":leadership::follows(&db,id)}));
             }
+            let unauthorized: Vec<_> = db
+                .unauthorized
+                .iter()
+                .filter(|(id, last)| {
+                    last.elapsed() < Duration::from_secs(300)
+                        && !s.directory.members.contains_key(*id)
+                })
+                .map(|(id, _)| id)
+                .collect();
             Ok(
-                json!({"leader":s.id,"epoch":s.epoch,"standby":s.directory.standby,"retiring":s.retiring,"nodes":nodes}),
+                json!({"leader":s.id,"epoch":s.epoch,"standby":s.directory.standby,"retiring":s.retiring,"nodes":nodes,"unauthorized":unauthorized}),
             )
         }
         Op::Receipts => Ok(json!(s.directory.receipts)),
@@ -310,7 +333,39 @@ pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value>
         Op::Update { .. } | Op::Batch { .. } => unreachable!(),
         other => {
             ensure!(s.transfer.is_none(), "正在移交");
-            db.change(|s| {
+            let event = match &other {
+                Op::Invite { name, level } => {
+                    Some(json!({"stage":"invite","name":name,"level":level,"source":source}))
+                }
+                Op::Revoke {
+                    id,
+                    name,
+                    pending,
+                    confirm,
+                } => {
+                    let m = s.directory.members.get(id).context("主机不存在")?;
+                    ensure!(
+                        *confirm && m.name == *name && m.pending == *pending,
+                        "确认信息与当前主机不符，请刷新并核对名称和接入状态"
+                    );
+                    Some(
+                        json!({"stage":if *pending {"reject"} else {"revoke"},"id":id,"name":m.name,"level":m.level,"source":source}),
+                    )
+                }
+                Op::Approve { id } | Op::Policy { id, .. } => {
+                    let m = s.directory.members.get(id).context("主机不存在")?;
+                    let (stage, level) = if let Op::Policy { level, .. } = &other {
+                        ("policy", *level)
+                    } else {
+                        ("approve", m.level)
+                    };
+                    Some(
+                        json!({"stage":stage,"id":id,"name":m.name,"previous_level":m.level,"level":level,"source":source}),
+                    )
+                }
+                _ => None,
+            };
+            db.change_logged(event, |s| {
                 let dir = &mut s.directory;
                 match other {
                     Op::Invite { name, level } => {
@@ -341,7 +396,7 @@ pub(super) async fn process(app: &App, shared: &Shared, op: Op) -> Result<Value>
                             .context("请核对待配对设备公钥")?
                             .pending = false;
                     }
-                    Op::Revoke { id } => {
+                    Op::Revoke { id, .. } => {
                         ensure!(
                             id != s.id
                                 && dir.standby.as_ref() != Some(&id)

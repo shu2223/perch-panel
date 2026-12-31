@@ -33,7 +33,7 @@ def check(root, stack):
         assert json.loads(output.getvalue())["leader"] == center.id
 
     password = "isolated browser sample 1"
-    replacement = "isolated browser sample 2"
+    replacement = "鹭"
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page(viewport={"width": 390, "height": 844})
@@ -60,19 +60,30 @@ def check(root, stack):
         page.goto(center.origin)
         assert submit("/login", token=center.token) == 303
         page.goto(center.origin + "/system/access")
+        new_fields = page.locator('input[autocomplete="new-password"]')
+        assert new_fields.count() == 2
+        assert new_fields.evaluate_all("fields => fields.every(f => !f.hasAttribute('minlength'))")
+        assert new_fields.evaluate_all("fields => fields.map(f => f.labels[0].textContent.trim())") == [
+            "新密码", "再次输入新密码"]
+        for invalid in ("", "   ", "a" * 257):
+            assert page.request.post(center.origin + account, headers={"Origin": center.origin},
+                                     form=dict(username="sample", current=center.token,
+                                               password=invalid, repeat=invalid)).status == 400
+            assert center.key.read_bytes() == original
         assert submit(account, username="sample", current="wrong", password=password,
                       repeat=password) == 401
         assert center.key.read_bytes() == original
         page.goto(center.origin + "/system/access")
-        assert submit(account, username="sample", current=center.token, password=password,
-                      repeat=password) == 303
+        assert submit(account, username="sample", current=center.token, password="7",
+                      repeat="7") == 303
         assert page.locator('[name="username"]').count() == 1
         assert page.locator('[name="token"]').count() == 0
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert submit("/login", username="sample", password="7") == 303
         assert center.post("/api/fleet", '{"op":"list"}')[0] == 303
         assert not center.login()
         data = center.key.read_bytes()
-        assert password.encode() not in data and original not in data
+        assert original not in data
         center.stop()
         center.cli("--recover-login", "incorrect", ok=False)
         assert center.key.read_bytes() == data
@@ -85,6 +96,7 @@ def check(root, stack):
         page.goto(center.origin + "/system/access")
         assert submit(account, username="sample", current=center.token, password=password,
                       repeat=password, revoke=True) == 303
+        assert password.encode() not in center.key.read_bytes()
         assert json.loads(center.key.read_text().splitlines()[1])["salt"] != json.loads(data.splitlines()[1])["salt"]
         center.stop()
         center.cli("--recover-login", center.token, ok=False)
