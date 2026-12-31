@@ -128,6 +128,7 @@ pub(crate) fn operation_routes() -> Router<App> {
     Router::new()
         .route("/system", get(crate::system))
         .merge(crate::docker::routes())
+        .merge(crate::vpn::routes())
         .merge(crate::ops::routes())
         .merge(crate::files::routes())
         .merge(crate::jobs::routes())
@@ -227,6 +228,9 @@ pub(crate) fn search_url() -> String {
 tokio::task_local! {static REMOTE: Level;}
 pub(crate) fn remote() -> bool {
     REMOTE.try_with(|_| ()).is_ok()
+}
+pub(crate) fn remote_read_only() -> bool {
+    REMOTE.try_with(|v| *v == Level::Read).unwrap_or(false)
 }
 pub(crate) fn full_agent_request() -> bool {
     REMOTE.try_with(|v| *v == Level::Full).unwrap_or(false)

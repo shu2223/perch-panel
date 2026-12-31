@@ -1,5 +1,7 @@
 //! Local-only by default. A proxy deployment pins a single external HTTPS origin.
 mod access;
+mod account;
+pub(crate) use account::{recover, valid_file};
 mod manage;
 use crate::{App, ui};
 #[cfg(target_os = "linux")]
@@ -35,6 +37,8 @@ pub struct Gate {
     saved: tokio::sync::Mutex<u64>,
     origins: Vec<String>,
     secure: bool,
+    file: Option<std::path::PathBuf>,
+    hashing: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 impl Gate {
     pub fn new(port: u16, token: String, origin: Option<String>) -> Result<Self, String> {
@@ -59,6 +63,8 @@ impl Gate {
             saved: Default::default(),
             origins,
             secure,
+            file: None,
+            hashing: Default::default(),
         })
     }
     #[cfg(target_os = "linux")]
@@ -86,7 +92,9 @@ impl Gate {
         format!("perch={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")
     }
     pub(crate) fn end_term(&self) {
-        self.access.lock().unwrap().sessions.clear();
+        let mut access = self.access.lock().unwrap();
+        access.sessions.clear();
+        access.generation = access.generation.wrapping_add(1);
     }
     fn signed_in(&self, headers: &HeaderMap) -> bool {
         let Some(id) = session_id(headers) else {
@@ -153,7 +161,13 @@ pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Respon
         && app.node.ops.access.read_only()
         && !matches!(
             path,
-            "/login" | "/logout" | "/theme" | "/center/access" | "/api/fleet" | "/fleet/action"
+            "/login"
+                | "/logout"
+                | "/theme"
+                | "/system/access/account"
+                | "/center/access"
+                | "/api/fleet"
+                | "/fleet/action"
         )
         && !path.starts_with("/nodes/")
         && !path.starts_with("/fleet/send/")
@@ -189,36 +203,48 @@ pub async fn protect(State(app): State<App>, req: Request, next: Next) -> Respon
     response
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
 pub struct Login {
     token: String,
+    username: String,
+    password: String,
 }
 pub async fn login(
     State(app): State<App>,
     headers: HeaderMap,
-    Form(form): Form<Login>,
+    form: Result<Form<Login>, axum::extract::rejection::FormRejection>,
 ) -> Response {
+    let Ok(Form(form)) = form else {
+        return (StatusCode::BAD_REQUEST, "登录表单无效，请刷新后重试。").into_response();
+    };
     if app.demo() {
         return Redirect::to("/").into_response();
     }
     let client = Client::from_agent(text(&headers, "user-agent").unwrap_or_default());
-    let result = app
-        .gate
-        .access
-        .lock()
-        .unwrap()
-        .sign_in(&form.token, client, session_id(&headers));
+    let result =
+        account::authenticate(&app, form, client, session_id(&headers).map(str::to_owned)).await;
     app.gate.flush(&app.node.records.access).await;
     let key = match result {
         Ok(key) => key,
         Err(THROTTLED) => {
-            return (StatusCode::TOO_MANY_REQUESTS, ui::login(THROTTLED)).into_response();
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                ui::login(THROTTLED, app.gate.has_account()),
+            )
+                .into_response();
         }
-        Err(WAIT) => return (StatusCode::SERVICE_UNAVAILABLE, ui::login(WAIT)).into_response(),
+        Err(WAIT) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ui::login(WAIT, app.gate.has_account()),
+            )
+                .into_response();
+        }
         Err(_) => {
             return (
                 StatusCode::UNAUTHORIZED,
-                ui::login("访问密钥不正确，请检查后重试。"),
+                ui::login("登录凭据不正确，请检查后重试。", app.gate.has_account()),
             )
                 .into_response();
         }

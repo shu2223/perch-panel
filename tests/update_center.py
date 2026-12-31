@@ -33,7 +33,7 @@ def version(path):
     return subprocess.check_output([path, "--version"], text=True).split()[-1]
 
 
-def run(root, stack, new):
+def run(root, stack, new, account=False):
     key = Ed25519PrivateKey.generate()
     a, b, c = [Supervised(root, name) for name in ("center", "one", "two")]
     for n in (a, b, c):
@@ -44,6 +44,28 @@ def run(root, stack, new):
     a.id = a.cli("--fleet-init")
     a.start()
     until(a.login)
+    if account:
+        password = "supervised-test-only-password"
+        form = urllib.parse.urlencode(dict(username="sample", password=password,
+                                          repeat=password, current=a.token))
+        conn = http.client.HTTPConnection("127.0.0.1", a.web, timeout=30)
+        try:
+            conn.request("POST", "/system/access/account", form, {
+                "Origin": a.origin, "Cookie": a.cookie,
+                "Content-Type": "application/x-www-form-urlencoded",
+            })
+            assert conn.getresponse().status == 303
+        finally:
+            conn.close()
+        saved = a.key.read_bytes()
+        assert password.encode() not in saved and a.token.encode() not in saved
+
+        def sign_in():
+            return a.post("/login", urllib.parse.urlencode(
+                dict(username="sample", password=password)))[0] == 303
+        assert sign_in()
+    else:
+        sign_in = a.login
     a.add(b, "first")
     a.add(c, "second")
     platform = until(lambda: (a.peer(b.id)["info"] or {}).get("platform"))
@@ -82,7 +104,11 @@ def run(root, stack, new):
     assert update("center", a.id) == 303
 
     def verified_restart(message, expected):
-        until(lambda: page(a)[0] == 303 and a.login(), 90)
+        until(lambda: page(a)[0] == 303 and sign_in(), 90)
+        if account:
+            assert a.key.read_bytes() == saved
+            assert not a.login()
+            assert any(p.read_bytes() == saved for p in a.dir.glob("backup-*/login"))
         until(lambda: message in page(a)[1], 60)
         assert a.peer(a.id)["info"]["version"] == expected
 
@@ -164,7 +190,7 @@ def schedule_failure(root, stack):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-        run(Path(tmp), stack, Path(sys.argv[2]).resolve())
+        run(Path(tmp), stack, Path(sys.argv[2]).resolve(), "--account" in sys.argv[3:])
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         failures(Path(tmp), stack)
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:

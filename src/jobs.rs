@@ -283,7 +283,15 @@ async fn detail(State(app): State<App>, Path(id): Path<String>) -> Response {
             }
             div.buttons.os-actions{
                 @if matches!(job.label,"备份卷"|"恢复卷"){a.control href="/docker/backups"{"卷备份"}}
-                @if let Some(project)=&state.project{
+                @if job.label == crate::vpn::DEPLOY && !live {
+                    @if !fail && let Some(id)=&state.container {
+                        form method="post" action=(crate::vpn::PATH){
+                            input type="hidden" name="id" value=(id);
+                            button.primary name="op" value="reveal"{"导入 Shadowrocket · 显示含密码的二维码"}
+                        }
+                    }
+                    a.control href=(crate::vpn::PATH){"检查节点"}
+                }@else if let Some(project)=&state.project{
                     a.primary href=(format!("/docker/compose/{}",crate::ops::encode(project))){"查看项目"}
                 }@else if let Some(container)=&state.container{
                     a.primary href=(format!("/docker/c/{container}")){"查看容器"}

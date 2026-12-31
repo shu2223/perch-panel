@@ -6,6 +6,9 @@ use axum::{
 };
 use tower::ServiceExt;
 
+#[path = "vpn/web_tests.rs"]
+mod vpn_tests;
+
 const TOKEN: &str = "test-only-key-used-for-auth-in-unit-tests";
 const HOST: &str = "127.0.0.1:8787";
 const ORIGIN: &str = "http://127.0.0.1:8787";
@@ -13,7 +16,7 @@ const ORIGIN: &str = "http://127.0.0.1:8787";
 fn panel(demo: bool) -> Router {
     router(test_app(demo))
 }
-fn test_app(demo: bool) -> App {
+pub(crate) fn test_app(demo: bool) -> App {
     let gate = Arc::new(Gate::new(8787, TOKEN.into(), None).unwrap());
     let simulation = demo.then(crate::demo::Demo::default);
     let node = Arc::new(Node {
@@ -69,6 +72,7 @@ async fn auth_required_for_host_and_docker_and_revoked_on_logout() {
         "/backups",
         "/notifications",
         "/system/network",
+        "/system/network/vpn",
         "/system/panel",
         "/system/processes/trends",
         "/system/processes/trends/a",
@@ -3067,4 +3071,122 @@ async fn fleet_target_checks_permissions_before_dispatch() {
         call.path = path.into();
         assert!(execute(&app, Level::Full, &call).await.is_err(), "{path}");
     }
+}
+
+#[tokio::test]
+async fn account_migration_is_bound_to_the_origin_session_and_current_file() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("perch-test-{}", auth::random_key()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("login");
+    fs::write(&path, TOKEN).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut state = test_app(false);
+    Arc::get_mut(&mut state.gate)
+        .unwrap()
+        .configure(path.clone(), TOKEN)
+        .unwrap();
+    let app = router(state);
+    let sid = login_cookie(&app).await;
+    let url = "/system/access/account";
+    let form =
+        format!("username=admin&current={TOKEN}&password=temporary-sample&repeat=temporary-sample");
+    assert_eq!(send(&app, url, Some(&form), ORIGIN, "").await.status(), 303);
+    for origin in ["null", "http://localhost:8787", "https://other.test"] {
+        assert_eq!(
+            send(&app, url, Some(&form), origin, &sid).await.status(),
+            403
+        );
+    }
+    assert_eq!(
+        send(
+            &app,
+            url,
+            Some(&form.replace("temporary-sample", "bad")),
+            ORIGIN,
+            &sid
+        )
+        .await
+        .status(),
+        400
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), TOKEN);
+    fs::write(&path, "externally-changed").unwrap();
+    assert_eq!(
+        send(&app, url, Some(&form), ORIGIN, &sid).await.status(),
+        409
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "externally-changed");
+    fs::write(&path, TOKEN).unwrap();
+    assert_eq!(
+        send(&app, url, Some(&form), ORIGIN, &sid).await.status(),
+        303
+    );
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(auth::valid_file(&raw) && !auth::valid_file(&raw[..64]));
+    assert!(!raw.contains(TOKEN) && !raw.contains("temporary-sample"));
+    assert_eq!(
+        send(&app, "/system/access", None, ORIGIN, &sid)
+            .await
+            .status(),
+        303
+    );
+    let mut state = test_app(false);
+    let origin = "https://panel.example.test";
+    let mut gate = Gate::new(8787, raw.clone(), Some(origin.into())).unwrap();
+    gate.configure(path.clone(), &raw).unwrap();
+    state.gate = Arc::new(gate);
+    let app = router(state);
+    let post = |source: &str, fields: &str| {
+        app.clone().oneshot(
+            Request::post("/login")
+                .header(header::HOST, "panel.example.test")
+                .header(header::ORIGIN, source)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(fields.to_owned()))
+                .unwrap(),
+        )
+    };
+    let correct = "username=admin&password=temporary-sample";
+    assert_eq!(post(ORIGIN, correct).await.unwrap().status(), 403);
+    let ok = post(origin, correct).await.unwrap();
+    assert_eq!(ok.status(), 303);
+    assert!(
+        ok.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("; Secure")
+    );
+    let malformed = post(origin, "temporary-sample=1&password=temporary-sample")
+        .await
+        .unwrap();
+    assert_eq!(malformed.status(), 400);
+    assert!(!body(malformed).await.contains("temporary-sample"));
+    let mut previous = None;
+    for fields in [
+        format!("token={TOKEN}"),
+        correct.replace("admin", "other"),
+        correct.replace("sample", "wrong"),
+    ]
+    .iter()
+    .cycle()
+    .take(8)
+    {
+        let rejected = post(origin, fields).await.unwrap();
+        assert_eq!(rejected.status(), 401);
+        assert!(!rejected.headers().contains_key(header::SET_COOKIE));
+        let page = body(rejected).await;
+        if let Some(prior) = previous {
+            assert_eq!(page, prior)
+        }
+        previous = Some(page);
+    }
+    assert_eq!(post(origin, correct).await.unwrap().status(), 429);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

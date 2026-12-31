@@ -60,6 +60,8 @@ def check(port, token_file, docker, version, container_pid=None):
     assert visit("/", status=303)[1]["Location"] == "/login"
     assert "登录服务器" in visit("/login")[0]
     token = token_file.read_text().strip()
+    if not (32 <= len(token) <= 128 and all("!" <= c <= "~" for c in token)):
+        raise SystemExit("此测试仅适用于密钥模式，拒绝发送账号文件")
     headers = visit("/login", {"token": token}, 303)[1]
     cookie = headers["Set-Cookie"].split(";", 1)[0]
     assert "HttpOnly" in headers["Set-Cookie"] and "SameSite=Strict" in headers["Set-Cookie"]

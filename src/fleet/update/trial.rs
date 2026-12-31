@@ -149,7 +149,8 @@ pub(in crate::fleet) async fn probe(port: u16) {
             let mut html = String::new();
             conn.take(256 * 1024).read_to_string(&mut html).await?;
             ensure!(
-                html.starts_with("HTTP/1.1 200 ") && html.contains("name=\"token\""),
+                html.starts_with("HTTP/1.1 200 ")
+                    && (html.contains("name=\"token\"") || html.contains("name=\"username\"")),
                 "登录页未就绪"
             );
         }

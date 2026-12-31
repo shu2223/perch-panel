@@ -150,7 +150,7 @@ pub fn host(tick: u64) -> Host {
     }
 }
 
-pub struct Demo(Snapshot);
+pub struct Demo(Snapshot, pub(crate) Option<crate::vpn::Preview>);
 
 fn resource(name: &str, detail: &str) -> Resource {
     Resource {
@@ -290,7 +290,7 @@ impl Default for Demo {
         snapshot
             .networks
             .push(resource("migration_private", "bridge"));
-        Self(snapshot)
+        Self(snapshot, None)
     }
 }
 

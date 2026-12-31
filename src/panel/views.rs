@@ -94,7 +94,7 @@ pub(super) fn overview(
             p.muted{"按使用需求逐项配置。没有 Docker 时，系统管理和文件管理仍可使用。"}
             @for (link,title,detail) in [
                 ("/system/maintenance","系统维护","检查更新、重启提示和可用空间"),
-                ("/system/access","登录与安全","管理已登录的浏览器和访问密钥"),
+                ("/system/access","登录与安全","管理员账号、密码、会话与访问密钥"),
                 ("/system/network","检查访问范围","核对面板和应用监听地址"),
                 ("/files","管理文件","只管理指定目录中的文件"),
                 ("/backups","保存独立副本","预览备份、下载、恢复和定时计划"),

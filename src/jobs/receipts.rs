@@ -53,10 +53,10 @@ impl Receipt {
             id: job.id.clone(),
             name: job.name.clone(),
             // Keep the v1 receipt readable when the panel itself is rolled back.
-            label: if job.label == "调整资源" {
-                "更新应用"
-            } else {
-                job.label
+            label: match job.label {
+                "调整资源" => "更新应用",
+                crate::vpn::DEPLOY => "部署",
+                other => other,
             }
             .into(),
             submitted: s.events[0].0,

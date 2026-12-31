@@ -35,7 +35,7 @@
 **1. 在服务器上安装管理中心**
 
 ```bash
-curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.1/install.sh | bash
+curl -fsSL https://github.com/shu2223/perch-panel/releases/latest/download/install.sh | bash
 ```
 
 向导下载并校验对应版本的安装包。只管理本机时，接入地址和权限均可按回车采用默认值。计划多机直连时，请填其他主机可达的本机私网或 VPN 地址。核对配置后输入 `INSTALL`。群集默认只读，网页管理员仍保留中心本机的管理权限。
@@ -57,11 +57,13 @@ ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:8787:127.0.0.1:8787 USER@HOST
 
 **3. 打开 [http://127.0.0.1:8787](http://127.0.0.1:8787)**
 
-在服务器的私密终端执行下面的命令，复制密钥登录。请勿把密钥贴到聊天、截图或 Issue 中。
+首次安装且登录页要求访问密钥时，在服务器的私密终端执行下面的命令，复制密钥登录。已有账号请直接用用户名和密码，不要展示登录文件。请勿把密钥贴到聊天、截图或 Issue 中。
 
 ```bash
 cat ~/.local/share/perch-fleet/login
 ```
+
+v0.23.0 支持在「服务器设置 → 登录与安全」[启用单管理员账号密码](deploy/使用说明.md#登录与安全)。保存后密钥网页登录立即关闭，所有会话退出。旧版无法读取账号格式，启用前请核对回退方案。
 
 登录后先看「主机概览」，再到「服务器设置 → 接管检查」核对可用功能。若安装器提示用户常驻未开启，请[检查退出 SSH 后服务是否继续运行](deploy/快速安装.md#断开-ssh-后仍可运行)。
 
@@ -95,16 +97,18 @@ flowchart LR
 3. 在**新服务器**上执行以下命令，确认目标机上的权限档位和 sudo 安装提示，私密粘贴邀请。
 
 ```bash
-curl -fsSL https://github.com/shu2223/perch-panel/releases/download/v0.22.1/install.sh | bash -s -- agent
+curl -fsSL https://github.com/shu2223/perch-panel/releases/latest/download/install.sh | bash -s -- agent
 ```
 
 回到中心核对安装器返回的完整公钥，批准后确认主机在线。默认只读，实际可用权限由中心和目标机共同限制。
 
 ## 使用文档
 
+v0.23.0 可在「主机概览 → VPN 节点」[部署和管理 Shadowrocket 节点](docs/Shadowrocket.md)。需要目标主机的 Docker 管理权限，部署会对外发布所选 TCP 和 UDP 端口。中心和目标 Agent 均需升级。
+
 | 目标 | 入口 |
 | --- | --- |
-| 服务器下载 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/tag/v0.22.1) |
+| 服务器下载 | [所有安装包与 SHA256SUMS](https://github.com/shu2223/perch-panel/releases/latest) |
 | 安装与维护 | [一键安装、升级、卸载、常见问题](deploy/快速安装.md) · [单机安装与日常管理](deploy/使用说明.md) |
 | 管理多机 | [权限与监控](docs/fleet/整合使用与验收.md) · [备用中心与故障恢复](docs/fleet/运行与交接.md) · [API 与命令行](docs/fleet/接口契约.md) |
 | 参与开发 | [源码运行与测试](docs/功能与开发.md#参与开发) · [产品路线](docs/长期目标.md) · [反馈问题](https://github.com/shu2223/perch-panel/issues) |

@@ -163,19 +163,33 @@ async fn index(State(app): State<App>, Query(filter): Query<Filter>) -> Response
             StatusCode::BAD_REQUEST,
         );
     }
-    let inventory = if let Some(demo) = &app.node.simulation {
+    let Some(inventory) = inventory(&app).await else {
+        return error(
+            &app,
+            "network",
+            "主机正在读取端口，请稍后刷新。",
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
+    };
+    let body = views::page_content(&app, &inventory, &filter);
+    view(&app, "network", "网络与端口", body)
+}
+
+pub(crate) async fn occupied_ports(app: &App) -> std::collections::BTreeSet<u16> {
+    let mut ports = std::collections::BTreeSet::from([app.port]);
+    if let Some(list) = inventory(app).await {
+        ports.extend(list.ports.keys().map(|key| key.addr.port()));
+    }
+    ports
+}
+
+async fn inventory(app: &App) -> Option<Inventory> {
+    Some(if let Some(demo) = &app.node.simulation {
         let mut inventory = Inventory::demo();
         inventory.include_docker(&demo.lock().unwrap().snapshot().services);
         inventory
     } else {
-        let Ok(permit) = app.node.ops.net_scan.clone().try_acquire_owned() else {
-            return error(
-                &app,
-                "network",
-                "主机正在读取端口，请稍后刷新。",
-                StatusCode::SERVICE_UNAVAILABLE,
-            );
-        };
+        let permit = app.node.ops.net_scan.clone().try_acquire_owned().ok()?;
         let job = tokio::task::spawn_blocking(move || {
             let _hold = permit;
             linux::collect()
@@ -189,9 +203,7 @@ async fn index(State(app): State<App>, Query(filter): Query<Filter>) -> Response
             list.include_docker(&services);
         }
         list
-    };
-    let body = views::page_content(&app, &inventory, &filter);
-    view(&app, "network", "网络与端口", body)
+    })
 }
 
 #[cfg(test)]

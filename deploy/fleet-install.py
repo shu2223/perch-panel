@@ -156,6 +156,7 @@ WantedBy=default.target
     print("若转发报错或 SSH 退出，请勿输入密钥。")
     print(f"浏览器打开 http://127.0.0.1:{a.port} ，仅在服务器私密终端查看登录密钥")
     print("cat ~/.local/share/perch-fleet/login")
+    print("首次登录后请到「登录与安全」启用管理员账号密码，并离线保管恢复密钥。")
 
 
 if __name__ == "__main__":

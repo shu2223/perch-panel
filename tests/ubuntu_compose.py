@@ -102,6 +102,8 @@ def check(port, token_file):
         return body
 
     token = token_file.read_text().strip()
+    if not (32 <= len(token) <= 128 and all("!" <= c <= "~" for c in token)):
+        raise SystemExit("此测试仅适用于密钥模式，拒绝发送账号文件")
     _, headers = post("/login", urllib.parse.urlencode({"token": token}), 303)
     cookie = headers["Set-Cookie"].split(";", 1)[0]
     try:

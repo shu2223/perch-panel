@@ -78,7 +78,7 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
                 (
                     "/system/access",
                     "登录与安全",
-                    "登录记录、会话与访问密钥",
+                    "管理员账号、密码、登录记录、会话与访问密钥",
                     "安全 管理员 访问记录 浏览器 登出 退出 令牌 更换密钥",
                 ),
             ],
@@ -109,6 +109,12 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
                     "网络与端口",
                     "查看监听地址、进程和流量",
                     "端口占用 访问范围 TCP UDP IPv4 IPv6 Docker 带宽 网卡",
+                ),
+                (
+                    crate::vpn::PATH,
+                    "Shadowrocket 节点",
+                    "在本机部署 Shadowsocks，扫码导入手机",
+                    "VPN 小火箭 SS 代理 二维码 节点",
                 ),
                 (
                     "/notifications",
@@ -479,7 +485,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(urls.len(), 23);
+        assert_eq!(urls.len(), 24);
+        assert!(urls.contains(crate::vpn::PATH));
         assert!(urls.contains("/center/access") && urls.contains("/system/services/history"));
         let results = local_results(&host, &["网站打不开"])
             .into_iter()
@@ -534,7 +541,7 @@ mod tests {
             hostname: "Ubuntu-SG".into(),
             ..Default::default()
         };
-        assert_eq!(local_results(&h, &[]).len(), 23);
+        assert_eq!(local_results(&h, &[]).len(), 24);
         assert!(
             local_results(&h, &["systemd"])
                 .remove(0)
@@ -549,6 +556,7 @@ mod tests {
                 .into_string()
         };
         assert!(first(&["系统维护"]).contains("/system/maintenance"));
+        assert!(first(&["小火箭"]).contains(crate::vpn::PATH));
         assert!(first(&["提权"]).contains("/center/access"));
         assert!(first(&["归档"]).contains("/system/services/history"));
         assert!(first(&["登录与安全"]).contains("/system/access"));

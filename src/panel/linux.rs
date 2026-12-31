@@ -371,12 +371,9 @@ impl Pending {
 
 fn valid_token(key: &Path) -> Result<()> {
     let meta = key.symlink_metadata().map_err(|_| STORAGE)?;
-    let data = read(key, 512)?;
+    let data = read(key, 2048)?;
     let text = std::str::from_utf8(&data).map_err(|_| STORAGE)?.trim();
-    if meta.mode() & 0o077 != 0
-        || !(32..=128).contains(&text.len())
-        || !text.bytes().all(|b| b.is_ascii_graphic())
-    {
+    if meta.mode() & 0o077 != 0 || !crate::auth::valid_file(text) {
         return Err("已有密钥文件不符合要求，未覆盖。请检查格式与权限。");
     }
     Ok(())
@@ -476,7 +473,7 @@ fn install(port: u16) -> Result<()> {
     let _ = fs::remove_file(&marker);
     println!("已安装 Perch {VERSION}。回环端口 {port}，请通过 SSH 转发或已配置的 HTTPS 入口登录。");
     println!(
-        "管理密钥保存在 ~/.config/perch-panel/token，请仅在私密终端查看。未更改用户的 linger 设置。"
+        "首次安装请在私密终端查看 ~/.config/perch-panel/token，用密钥登录后到「登录与安全」设置管理员账号。已有账号请直接登录。未更改用户的 linger 设置。"
     );
     Ok(())
 }
@@ -669,7 +666,8 @@ fn login(port: u16, host: &str) -> bool {
         let mut raw = Vec::new();
         conn.take(64 * 1024).read_to_end(&mut raw)?;
         let body = String::from_utf8_lossy(&raw);
-        Ok(body.starts_with("HTTP/1.1 200 ") && body.contains("name=\"token\""))
+        Ok(body.starts_with("HTTP/1.1 200 ")
+            && (body.contains("name=\"token\"") || body.contains("name=\"username\"")))
     };
     run().unwrap_or(false)
 }

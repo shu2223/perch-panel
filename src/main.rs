@@ -23,6 +23,7 @@ mod panel;
 mod search;
 mod sites;
 mod ui;
+mod vpn;
 #[cfg(test)]
 mod web_tests;
 
@@ -229,7 +230,7 @@ async fn login_page(State(app): State<App>) -> Response {
     if app.demo() {
         Redirect::to("/").into_response()
     } else {
-        let mut response = ui::login("").into_response();
+        let mut response = ui::login("", app.gate.has_account()).into_response();
         response
             .headers_mut()
             .insert("x-perch-access-protocol", "1".parse().unwrap());
@@ -340,6 +341,7 @@ async fn main() -> Result<(), String> {
             }
             #[cfg(all(windows, feature = "desktop-demo"))]
             "--no-browser" => browse = false,
+            "--recover-login" if !DESKTOP => return auth::recover(),
             "--generate-token" if !DESKTOP => {
                 println!("{}", auth::random_key());
                 return Ok(());
@@ -352,7 +354,7 @@ async fn main() -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "perch-panel [--demo] [--port 8787]\nperch-panel --generate-token | --version\nperch-panel --install [--port 8787] | --adopt | --stage | --recover\nPERCH_TOKEN_FILE  管理密钥文件\nPERCH_ORIGIN      HTTPS 反向代理来源\nPERCH_KUBECONFIG  可信 kubeconfig 文件路径（可选）\nPERCH_K8S_IN_CLUSTER=1  使用 Pod 的服务账号，与上项二选一"
+                    "perch-panel [--demo] [--port 8787]\nperch-panel --generate-token | --recover-login | --version\nperch-panel --install [--port 8787] | --adopt | --stage | --recover\nPERCH_TOKEN_FILE  管理密钥文件\nPERCH_ORIGIN      HTTPS 反向代理来源\nPERCH_KUBECONFIG  可信 kubeconfig 文件路径（可选）\nPERCH_K8S_IN_CLUSTER=1  使用 Pod 的服务账号，与上项二选一"
                 );
                 return Ok(());
             }
@@ -373,8 +375,8 @@ async fn main() -> Result<(), String> {
     } else if let Some(path) = env::var_os("PERCH_TOKEN_FILE") {
         let key = std::fs::read_to_string(path).map_err(|_| "无法读取 PERCH_TOKEN_FILE")?;
         let key = key.trim();
-        if !(32..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err("密钥应为 32–128 个非空白 ASCII 字符，请用 --generate-token 创建。".into());
+        if !auth::valid_file(key) {
+            return Err("登录文件格式异常，请核对版本或恢复私密备份，未重置凭据。".into());
         }
         key.to_owned()
     } else if std::io::stdout().is_terminal() {
@@ -399,7 +401,11 @@ async fn main() -> Result<(), String> {
             .port();
         Some(listener)
     };
-    let gate = Arc::new(Gate::new(port, token.clone(), origin.clone())?);
+    let mut gate = Gate::new(port, token.clone(), origin.clone())?;
+    if !demo && !generated {
+        gate.configure(env::var_os("PERCH_TOKEN_FILE").unwrap().into(), &token)?;
+    }
+    let gate = Arc::new(gate);
     let ops = ops::Operations::new(demo, port)?;
     let files = files::Files::new(demo)?;
     let sites = sites::Sites::new(demo, port, origin.as_deref());

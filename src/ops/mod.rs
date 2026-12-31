@@ -5,6 +5,7 @@ mod network;
 mod processes;
 mod services;
 pub(crate) use maintenance::readiness;
+pub(crate) use network::occupied_ports;
 pub(crate) use processes::container_processes;
 pub(crate) use services::availability::reminder as http_reminder;
 pub(crate) use services::http_status;

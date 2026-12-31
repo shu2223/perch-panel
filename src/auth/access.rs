@@ -8,11 +8,11 @@ use subtle::ConstantTimeEq;
 
 const CHALLENGE: Duration = Duration::from_secs(300);
 pub(super) const CHANGED: &str = "会话或密钥状态已变化，请刷新后重新核对。";
-pub(super) const INCORRECT: &str = "当前访问密钥不正确。";
+pub(super) const INCORRECT: &str = "当前登录凭据不正确。";
 pub(super) const THROTTLED: &str = "尝试过于频繁，请在一分钟后重试。";
 pub(super) const EXPIRED: &str = "新密钥已过期或已取消。请重新验证当前密钥。";
 pub(super) const NOT_SAVED: &str = "输入的新密钥与本次生成的内容不符。原密钥仍然有效。";
-pub(super) const WAIT: &str = "面板正在处理密钥变更，请稍后再试。";
+pub(super) const WAIT: &str = "面板正在处理登录验证或凭据变更，请稍后再试。";
 type Checked<T> = Result<T, &'static str>;
 
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -96,6 +96,7 @@ pub(super) enum Action {
     KeyCheckFailed,
     KeyChanged,
     KeyFailed,
+    AccountChanged,
 }
 impl Action {
     pub(super) fn title(self) -> &'static str {
@@ -108,7 +109,8 @@ impl Action {
             Self::Evicted => "会话达到上限，最早登录已退出",
             Self::KeyCheckFailed => "更换前验证失败",
             Self::KeyChanged => "访问密钥已更换，全部会话已退出",
-            Self::KeyFailed => "密钥文件更新失败",
+            Self::AccountChanged => "管理员账号已更新，全部会话已退出",
+            Self::KeyFailed => "登录文件更新失败",
         }
     }
 }
@@ -133,8 +135,9 @@ pub(super) struct Access {
     pub events: VecDeque<Event>,
     pub generation: u64,
     attempts: VecDeque<Instant>,
-    key: [u8; 32],
-    rotating: bool,
+    pub(super) key: [u8; 32],
+    pub(super) account: Option<account::Account>,
+    pub(super) rotating: bool,
     revision: u64,
 }
 pub(crate) fn digest(s: &str) -> [u8; 32] {
@@ -144,6 +147,7 @@ impl Access {
     pub(super) fn new(token: &str) -> Self {
         Self {
             key: digest(token),
+            account: None,
             sessions: VecDeque::new(),
             events: VecDeque::new(),
             generation: rand::random(),
@@ -152,7 +156,7 @@ impl Access {
             rotating: false,
         }
     }
-    fn record(&mut self, client: Client, action: Action) {
+    pub(super) fn record(&mut self, client: Client, action: Action) {
         self.events.truncate(49);
         self.events.push_front(Event {
             time: unix_seconds(),
@@ -206,7 +210,7 @@ impl Access {
         self.generation = self.generation.wrapping_add(1);
         self.record(client, Action::SignIn);
     }
-    fn verify(&mut self, token: &str, client: Client, on_failure: Action) -> Checked<()> {
+    pub(super) fn available(&mut self) -> Checked<()> {
         if self.rotating {
             return Err(WAIT);
         }
@@ -215,13 +219,29 @@ impl Access {
         if self.attempts.len() >= 8 {
             return Err(THROTTLED);
         }
-        if !bool::from(self.key.ct_eq(&digest(token.trim()))) {
+        Ok(())
+    }
+    pub(super) fn checked(
+        &mut self,
+        valid: bool,
+        client: Client,
+        on_failure: Action,
+    ) -> Checked<()> {
+        self.available()?;
+        if !valid {
             self.attempts.push_back(Instant::now());
             self.record(client, on_failure);
             return Err(INCORRECT);
         }
         self.attempts.clear();
         Ok(())
+    }
+    fn verify(&mut self, token: &str, client: Client, on_failure: Action) -> Checked<()> {
+        self.checked(
+            self.account.is_none() && bool::from(self.key.ct_eq(&digest(token.trim()))),
+            client,
+            on_failure,
+        )
     }
     pub(super) fn sign_in(
         &mut self,
@@ -230,6 +250,9 @@ impl Access {
         prior: Option<&str>,
     ) -> Checked<String> {
         self.verify(token, client, Action::Rejected)?;
+        Ok(self.login_session(client, prior))
+    }
+    pub(super) fn login_session(&mut self, client: Client, prior: Option<&str>) -> String {
         if let Some(old) = prior
             && let Some(i) = self.lookup(old)
         {
@@ -237,7 +260,7 @@ impl Access {
         }
         let secret = random_key();
         self.issue(client, secret.clone());
-        Ok(secret)
+        secret
     }
     pub(super) fn sign_out(&mut self, secret: &str) {
         if let Some(i) = self.lookup(secret) {

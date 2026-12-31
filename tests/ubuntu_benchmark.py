@@ -63,6 +63,8 @@ def report(port, token_file, expected, idle, samples):
             conn.close()
 
     key = token_file.read_text().strip()
+    if not (32 <= len(key) <= 128 and all("!" <= c <= "~" for c in key)):
+        raise SystemExit("此测试仅适用于密钥模式，拒绝发送账号文件")
     headers = visit("/login", {"token": key})[3]
     cookie = headers["Set-Cookie"].split(";", 1)[0]
 

@@ -143,7 +143,7 @@ pub(crate) fn explain(error: Error) -> String {
 }
 
 // Bollard interpolates container IDs into an API path. Never pass arbitrary request text.
-fn validate_id(id: &str) -> Result<(), String> {
+pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     if id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()) {
         Ok(())
     } else {
@@ -548,12 +548,16 @@ impl Engine {
     }
 
     pub async fn pull(&self, plan: &Plan, job: &Job) -> Result<(), String> {
-        job.step("拉取镜像");
         let (image, tag) = plan
             .image
             .rsplit_once(':')
             .filter(|(image, tag)| !image.is_empty() && !tag.is_empty() && !tag.contains('/'))
             .ok_or("部署模板未指定镜像标签。")?;
+        self.pull_image(image, tag, job).await
+    }
+
+    pub(crate) async fn pull_image(&self, image: &str, tag: &str, job: &Job) -> Result<(), String> {
+        job.step("拉取镜像");
         let options = CreateImageOptionsBuilder::new()
             .from_image(image)
             .tag(tag)
@@ -572,7 +576,12 @@ impl Engine {
             Ok(())
         })
         .await
-        .map_err(|err| format!("拉取 {} 失败。{err}", plan.image))?;
+        .map_err(|err| {
+            format!(
+                "拉取 {image}{}{tag} 失败。{err}",
+                if tag.starts_with("sha256:") { "@" } else { ":" }
+            )
+        })?;
         job.pulled();
         Ok(())
     }

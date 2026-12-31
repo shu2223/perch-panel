@@ -1,6 +1,6 @@
 [package]
 name = "perch-panel"
-version = "0.22.1"
+version = "0.23.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -43,6 +43,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system", 
 tokio = { version = "1", features = ["rt", "macros", "time", "net", "sync", "process", "io-util", "signal"] }
 tower-http = { version = "0.6", features = ["compression-gzip"] }
 scraper = { version = "0.29", default-features = false }
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }

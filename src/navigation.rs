@@ -165,6 +165,10 @@ pub fn menu(entries: &[Entry], current: &str) -> Html {
 pub fn secondary() -> Html {
     let url = path();
     let links: &[(&str, &str)] = match module(&url) {
+        "/system/network" => &[
+            ("/system/network", "网络与端口"),
+            (crate::vpn::PATH, "Shadowrocket 节点"),
+        ],
         "/system/checks" if !crate::fleet_demo::center() => &[
             ("/system/checks", "Agent 状态"),
             ("/notifications", "消息通知"),

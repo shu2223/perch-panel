@@ -74,6 +74,21 @@ h2{font-size:18px}
 .host h1{font-size:clamp(27px,19.8px + 1vw,36px);margin:10px 0;font-weight:500}
 .host-info .details{gap:7px 0}
 .host-info .details .icon{display:none}
+.vpn-heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.vpn-heading .control{font-size:14px;gap:7px;min-height:34px}
+.vpn h1{margin:22px 0 18px}
+.vpn .row{flex-wrap:wrap;gap:8px;overflow-wrap:anywhere}
+.vpn .explain{margin:20px 0}
+.vpn-fields{display:grid;grid-template-columns:minmax(0,1fr) 110px;gap:12px}
+.vpn label:not(.tick){display:block;min-width:0}
+.vpn .field-note .more{display:inline;min-height:0}
+.vpn .stack{line-height:1.55}
+.vpn .vpn-fields{margin-top:12px}
+.vpn input,.vpn textarea{margin-top:6px}
+.vpn textarea{display:block;width:100%;background:var(--input);border:1px solid var(--border);padding:12px;font:14px/1.5 var(--mono);color:var(--ink);overflow-wrap:anywhere;user-select:all;resize:vertical}
+.vpn .vpn-qr{display:block;width:min(294px,100%);height:auto;aspect-ratio:1;margin:20px auto;background:white;color:black;shape-rendering:crispEdges}
+@container (max-width:360px){.vpn-fields{grid-template-columns:minmax(0,1fr) 88px}}
+@container (max-width:300px){.vpn-fields{grid-template-columns:1fr}}
 .host-info .details>*{min-width:0;overflow-wrap:anywhere}
 .machine{overflow-wrap:anywhere}
 .time-tools{flex:none}

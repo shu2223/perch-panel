@@ -5,6 +5,7 @@ import argparse
 import getpass
 import http.client
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -12,7 +13,9 @@ import sys
 def main():
     p = argparse.ArgumentParser(description="通过本机或 SSH 转发端口操作 Perch 管理中心")
     p.add_argument("--port", type=int, default=8787)
-    p.add_argument("--token-file", type=Path, help="本机登录密钥文件。省略时隐藏输入")
+    credentials = p.add_mutually_exclusive_group()
+    credentials.add_argument("--username", help="面板管理员用户名，运行时隐藏输入密码")
+    credentials.add_argument("--token-file", type=Path, help="本机登录密钥文件。省略时隐藏输入")
     commands = p.add_subparsers(dest="action", required=True)
     for name in ("list", "receipts", "storage", "audit", "json"):
         commands.add_parser(name)
@@ -32,11 +35,16 @@ def main():
             request["id"] = a.id
     from urllib.parse import urlencode
 
-    token = (
-        a.token_file.read_text(encoding="utf8").strip()
-        if a.token_file
-        else getpass.getpass("管理中心登录密钥 ")
-    )
+    import warnings
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    if a.username:
+        login = dict(username=a.username, password=getpass.getpass("管理中心密码 "))
+    else:
+        token = (a.token_file.read_text(encoding="utf8").strip()
+                 if a.token_file else getpass.getpass("管理中心登录密钥 "))
+        if not re.fullmatch(r"[!-~]{32,128}", token):
+            raise SystemExit("密钥格式无效。已设置账号时请用 --username，不要提交登录文件。")
+        login = dict(token=token)
     origin = f"http://127.0.0.1:{a.port}"
 
     def post(path, body, cookie="", kind="application/x-www-form-urlencoded"):
@@ -50,9 +58,9 @@ def main():
         finally:
             c.close()
 
-    code, cookie, _ = post("/login", urlencode(dict(token=token)))
+    code, cookie, _ = post("/login", urlencode(login))
     if code != 303 or not cookie.startswith("perch="):
-        raise SystemExit(f"登录未完成，HTTP {code}。请检查管理中心端口、密钥和访问来源。")
+        raise SystemExit(f"登录未完成，HTTP {code}。请检查管理中心端口、登录凭据和访问来源。")
     try:
         code, _, raw = post("/api/fleet", json.dumps(request), cookie, "application/json")
         if code != 200:

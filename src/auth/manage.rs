@@ -16,6 +16,7 @@ pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/system/access", get(index).post(revoke))
         .route("/system/access/key", post(key))
+        .route("/system/access/account", post(account::change))
 }
 fn render(app: &App, content: Markup) -> Response {
     page(
@@ -31,7 +32,7 @@ fn render(app: &App, content: Markup) -> Response {
     )
     .into_response()
 }
-fn failure(app: &App, error: &'static str) -> Response {
+pub(super) fn failure(app: &App, error: &'static str) -> Response {
     let mut response = render(
         app,
         html! {
@@ -47,7 +48,7 @@ fn failure(app: &App, error: &'static str) -> Response {
         INCORRECT => StatusCode::UNAUTHORIZED,
         WAIT => StatusCode::SERVICE_UNAVAILABLE,
         MANUAL => StatusCode::FORBIDDEN,
-        NOT_SAVED => StatusCode::BAD_REQUEST,
+        NOT_SAVED | account::INVALID => StatusCode::BAD_REQUEST,
         _ => StatusCode::CONFLICT,
     };
     response
@@ -83,6 +84,16 @@ async fn index(State(app): State<App>, headers: HeaderMap) -> Response {
             return failure(&app, CHANGED);
         };
         html! {
+            @if !app.demo(){
+                section.panel.os-panel{
+                    h2{"管理员账号"}
+                    @if app.gate.file.is_none(){
+                        p{"临时启动未配置登录文件。请用 PERCH_TOKEN_FILE 启动持久服务后再设置账号。"}
+                    }@else{
+                        (account_form(access.account.as_ref()))
+                    }
+                }
+            }
             section.panel.os-panel{
                 div.row.os-head{
                     h2{"登录会话 · "(access.sessions.len())" / 8"}
@@ -101,7 +112,7 @@ async fn index(State(app): State<App>, headers: HeaderMap) -> Response {
                     }
                 }
             }
-            section.panel.os-panel{
+            @if access.account.is_none(){section.panel.os-panel{
                 h2{"更换访问密钥"}
                 @if managed{
                     p.muted{"验证当前密钥后会生成一个新密钥。保存并确认后，所有浏览器都要重新登录。"}
@@ -115,6 +126,7 @@ async fn index(State(app): State<App>, headers: HeaderMap) -> Response {
                     p.muted{(MANUAL)}
                     a.control href="/system/panel"{"查看安装方式"}
                 }
+            }
             }
             section.panel.os-panel{
                 h2{"最近登录记录"}
@@ -206,7 +218,7 @@ fn challenge(app: &App, new: &str) -> Response {
     )
 }
 async fn key(State(app): State<App>, headers: HeaderMap, Form(form): Form<Rotation>) -> Response {
-    if app.demo() {
+    if app.demo() || app.gate.has_account() {
         return failure(&app, MANUAL);
     }
     let secret = identity(&app, &headers);
@@ -258,5 +270,38 @@ async fn key(State(app): State<App>, headers: HeaderMap, Form(form): Form<Rotati
         )
             .into_response(),
         Err(reason) => failure(&app, reason),
+    }
+}
+
+fn account_form(account: Option<&account::Account>) -> Markup {
+    let enabled = account.is_some();
+    html! {
+        @if let Some(a)=account{
+            p{"已启用 · " (&a.username) " · 密钥网页登录已关闭"}
+        }@else{
+            p{"当前使用访问密钥。请先将密钥离线保存，再设置唯一的面板管理员账号。"}
+        }
+        p.warn{"保存后所有浏览器退出，只能用新账号密码登录。原密钥和依赖它的脚本无法再登录。旧版程序无法读取新格式，请先备份并保留服务器控制台。"}
+        p.muted{"仅修改本机面板登录，不改变系统用户、管理权限或节点配对。只读档位也可管理自己的登录凭据。"}
+        form method="post" action="/system/access/account"{
+            label{"用户名 · 3–32 位英文字母、数字或 . _ -"
+                input name="username" autocomplete="username" required minlength="3" maxlength="32" value=(account.map_or("",|a|&a.username));}
+            label{(if enabled{"当前密码"}else{"当前访问密钥"})
+                input type="password" required autocomplete="current-password" name="current";}
+            label{"新密码 · 至少 15 个字符，最多 256 字节，建议使用密码管理器"
+                input type="password" required autocomplete="new-password" name="password" minlength="15";}
+            label{"再次输入新密码"
+                input type="password" required autocomplete="new-password" name="repeat" minlength="15";}
+            @if account.is_none_or(|a|a.recovery.is_some()){
+                p{"保留原密钥时，仅可停服后在服务器执行 --recover-login 恢复。若怀疑泄露，请撤销。"}
+                label{input type="checkbox" name="revoke" value="yes";" 永久撤销原密钥的离线恢复资格（需自行保管备份）"}
+            }@else{
+                p{"原密钥恢复已撤销，请妥善保管新密码和私密备份。"}
+            }
+            div.buttons.os-actions{
+                button.primary{(if enabled{"修改账号密码并退出全部会话"}else{"启用账号密码并退出全部会话"})}
+                a.control href="/system/access"{"取消"}
+            }
+        }
     }
 }

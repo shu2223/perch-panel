@@ -109,7 +109,7 @@ def package(dest: Path, arch=None):
     # Deployment guides share one directory with the fleet docs in an archive.
     def guide(name):
         data = (ROOT / "deploy" / name).read_bytes()
-        return data.replace(b"](../docs/fleet/", b"](").replace(b"](../install.sh)", b"](install.sh)")
+        return data.replace(b"](../docs/fleet/", b"](").replace(b"](../docs/Shadowrocket.md)", b"](Shadowrocket.md)").replace(b"](../install.sh)", b"](install.sh)")
 
     manual = guide("使用说明.md")
     if version.encode() not in manual.splitlines()[0]:
@@ -142,6 +142,7 @@ def package(dest: Path, arch=None):
             "perch-web.service": (ROOT / "deploy/perch-web.service").read_bytes(),
             "perch-web@.service": (ROOT / "deploy/perch-web@.service").read_bytes(),
             "使用说明.md": manual,
+            "Shadowrocket.md": (ROOT / "docs/Shadowrocket.md").read_bytes(),
             "Kubernetes.md": (ROOT / "deploy/Kubernetes.md").read_bytes(),
             "perch-reader.yaml": (ROOT / "deploy/perch-reader.yaml").read_bytes(),
             "LICENSE": (ROOT / "LICENSE").read_bytes(),

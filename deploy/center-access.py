@@ -80,6 +80,11 @@ def transfer(user, mode, name, **kw):
 
 
 def healthy(port, user=None):
+    cfg = transfer(user, "export", "settings", stdout=subprocess.PIPE) if user else (LIVE / "settings").read_bytes()
+    origin = next((line.partition("=")[2] for line in (cfg or b"").decode().splitlines()
+                   if line.startswith("PERCH_ORIGIN=")), "")
+    require(not origin or re.fullmatch(r"https://[A-Za-z0-9.:_\[\]-]+", origin), "请核对 HTTPS 来源")
+    headers = {"Host": origin[8:]} if origin else {}
     for _ in range(45):
         time.sleep(0.5)
         command = ["/usr/bin/systemctl"]
@@ -96,9 +101,10 @@ def healthy(port, user=None):
             expected = pwd.getpwnam(user).pw_uid if user else 0
             if Path("/proc", pid).stat().st_uid != expected:
                 continue
-            conn.request("GET", "/login")
+            conn.request("GET", "/login", headers=headers)
             response = conn.getresponse()
-            if response.status == 200 and b'name="token"' in response.read():
+            body = response.read()
+            if response.status == 200 and (b'name="token"' in body or b'name="username"' in body):
                 require(response.getheader("X-Perch-Access-Protocol") == "1",
                         "运行版本不支持三档权限。请先升级管理中心。")
                 return
@@ -165,7 +171,7 @@ def prepare(user, port):
             values[key] = value
     require("PERCH_FLEET_BIND" in values and "PERCH_FLEET_ADDR" in values, "缺少中心地址")
     print(f"原账户 {user}，网页端口 {port}，接入监听 {values['PERCH_FLEET_BIND']}")
-    print("将暂停用户服务，以 root 持续运行本安装包的面板，登录密钥会更换。")
+    print("将暂停用户服务，以 root 持续运行本安装包的面板，root 使用独立登录密钥，原账号不会迁移。")
     print("请确认来源可信、已备份且没有任务在执行。面板失陷可能导致整机失陷。")
     print("仅迁移群集、指标、故障记录及以下设置。其他普通账户配置在降权后恢复。")
     print(", ".join(sorted(values)))
@@ -238,7 +244,7 @@ def lower(level):
     userctl(user, "enable", "--now", USER_SERVICE)
     healthy(port, user)
     LIVE.rename(BASE / ("previous-" + secrets.token_hex(8)))
-    print("已验证普通用户进程和登录页，请使用原账户登录密钥复查。")
+    print("已验证普通用户进程和登录页，请使用普通用户服务原来的账号密码或密钥复查。")
 
 
 def main():

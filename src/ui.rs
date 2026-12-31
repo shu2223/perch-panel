@@ -72,7 +72,7 @@ fn doc(title: &str, refresh: Option<u8>, body: Markup) -> Html<String> {
                     @if let Some(seconds)=refresh {meta http-equiv="refresh" content=(seconds);}
                     title {(title)" · Perch"}
                     link rel="icon" href="data:,";
-                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION"),"-nav2"));
+                    link rel="stylesheet" href=(concat!("/style.css?v=",env!("CARGO_PKG_VERSION"),"-nav3"));
                 }
                 body {(body)}
             }
@@ -187,7 +187,7 @@ pub(crate) fn shell(
     )
 }
 
-pub fn login(error: &str) -> Html<String> {
+pub fn login(error: &str, account: bool) -> Html<String> {
     doc(
         "登录",
         None,
@@ -195,10 +195,21 @@ pub fn login(error: &str) -> Html<String> {
             section.panel{
                 (brand())
                 h1{"登录服务器"}
-                p.muted{"输入启动面板时生成的访问密钥。"}
+                @if account{
+                    p.muted{"请使用面板管理员账号。忘记密码请在服务器上离线恢复。"}
+                }@else{
+                    p.muted{"使用访问密钥登录后，前往「登录与安全」设置管理员账号密码。"}
+                }
                 form method="post" action="/login"{
+                    @if account{
+                        label for="username" {"用户名"}
+                        input id="username" name="username" autocomplete="username" required maxlength="32";
+                        label for="password" {"密码"}
+                        input id="password" type="password" name="password" autocomplete="current-password" required;
+                    }@else{
                     label for="token" {"访问密钥"}
                     input id="token" type="password" autocomplete="current-password" required name="token" maxlength="128";
+                    }
                     @if !error.is_empty(){p.warn{(error)}}
                     button.primary{(icon("lock")) "登录"}
                 }
@@ -543,7 +554,10 @@ pub fn dashboard(
         html! {
             section.panel.host{
                 div.host-info{
-                    h1{"主机概览" @if opt.paused(){span.frozen{"已暂停 · "(&now)}}}
+                    div.vpn-heading{
+                        h1{"主机概览" @if opt.paused(){span.frozen{"已暂停 · "(&now)}}}
+                        a.control href=(crate::vpn::PATH) title="部署或管理 Shadowrocket 节点"{(icon("network"))"VPN 节点"}
+                    }
                     div.details{
                         (status(view,limits))
                         (container_status(data,current))

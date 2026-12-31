@@ -324,9 +324,19 @@ async fn handle(app: &App, f: &Fleet, req: Request) -> Result<Response> {
                 h1{"核对远程请求"}
                 section.panel.live-panel{
                     h2{(name)" · "(grant(n))}code{(id)}
-                    p{"目标路径 "code{(&path)}}
+                    p{"目标路径 " code{(&path)}}
                     @if let Some(fields)=&call.form{
                         p{"表单字段 " (form_urlencoded::parse(fields.as_bytes()).map(|(k,_)|k).collect::<Vec<_>>().join("、"))}
+                        @if path == crate::vpn::PATH {
+                            @let values:Params = form_urlencoded::parse(fields.as_bytes()).into_owned().collect();
+                            @match values.get("op").map(String::as_str) {
+                                Some("deploy") => p{"部署 Shadowrocket 节点，导入地址 " code{(values.get("host").map_or("",String::as_str))":"(values.get("port").map_or("",String::as_str))}"。Docker 将向全部 IPv4 网卡发布该端口的 TCP 和 UDP，持有配置的人可以使用这台主机的流量。"},
+                                Some("reveal") => p{"显示此主机的导入二维码和链接，包含节点密码。请确保周围没有旁观者。"},
+                                Some("start") => p{"重新启动节点，恢复对外端口和原有密码。"},
+                                Some("stop") => p{"停用节点会断开现有连接，保留密码。"},
+                                _ => {}
+                            }
+                        }
                     }@else{p{"此请求包含上传内容。"}}
                     div.warn{"此请求会发送到上述主机，可能立即更改业务或数据。仅确认本人发起的操作。断线先查任务记录，不要重复提交。"}
                     form.buttons method="post" action=(format!("/fleet/send/{slug}")){

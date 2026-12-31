@@ -125,7 +125,7 @@ fn render(app: &App, status: StatusCode, note: &str, grant: bool) -> Response {
                 @if managed {
                     p{"在服务器上以原安装用户进入已核验的本版 Linux 安装包目录，核对程序及来源后执行。"}
                     pre{(format!("sudo /usr/bin/python3 -I ./center-access.py full --user \"$(id -un)\" --port {}",app.port))}
-                    p{"原用户服务会停止，系统服务接管本机。请在私密终端查看新的登录密钥，返回本页核对 UID 0。若启动失败，按终端说明恢复原服务。"}
+                    p{"原用户服务会停止，系统服务使用独立凭据接管本机，原账号不迁移。请在私密终端查看新的登录密钥，返回本页核对 UID 0。若启动失败，按终端说明恢复原服务。"}
                     p.warn{"请使用可信安装包，保留原账户和独立救援终端。普通用户的工作目录、网站、更新配置和其他专用授权不自动带入 root 环境。"}
                 } @else {p{"当前未使用管理中心安装方式。请先核对迁移和备份，不能直接接管独立运行的进程。"}}
             }
@@ -218,7 +218,7 @@ async fn change(State(app): State<App>, Form(c): Form<Change>) -> Response {
             return render(
                 &app,
                 StatusCode::ACCEPTED,
-                "已提交降权，尚未验证。请稍后用原登录密钥重新登录并复查。若仍为 root，请登录原安装账户并检查 perch-lower 服务日志。",
+                "已提交降权，尚未验证。请稍后用原普通用户服务的账号密码或密钥重新登录并复查。若仍为 root，请登录原安装账户并检查 perch-lower 服务日志。",
                 false,
             );
         }

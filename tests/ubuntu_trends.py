@@ -83,7 +83,10 @@ def check(port, token_file):
     proc = f"/system/processes/{pid}"
     name = Path("/proc/self/comm").read_text().rstrip("\n")
     stamp = counters()[2]
-    headers = visit("/login", {"token": token_file.read_text().strip()}, (303,))[1]
+    credential = token_file.read_text().strip()
+    if not (32 <= len(credential) <= 128 and all("!" <= c <= "~" for c in credential)):
+        raise SystemExit("此测试仅适用于密钥模式，拒绝发送账号文件")
+    headers = visit("/login", {"token": credential}, (303,))[1]
     cookie = headers["Set-Cookie"].split(";", 1)[0]
     try:
         for _ in range(20):
