@@ -167,7 +167,7 @@ pub fn secondary() -> Html {
     let links: &[(&str, &str)] = match module(&url) {
         "/system/network" => &[
             ("/system/network", "网络与端口"),
-            (crate::vpn::PATH, "Shadowrocket 节点"),
+            (crate::vpn::PATH, "AeroP 3.1 节点"),
         ],
         "/system/checks" if !crate::fleet_demo::center() => &[
             ("/system/checks", "Agent 状态"),

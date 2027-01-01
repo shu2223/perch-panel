@@ -556,7 +556,7 @@ pub fn dashboard(
                 div.host-info{
                     div.vpn-heading{
                         h1{"主机概览" @if opt.paused(){span.frozen{"已暂停 · "(&now)}}}
-                        a.control href=(crate::vpn::PATH) title="部署或管理 Shadowrocket 节点"{(icon("network"))"VPN 节点"}
+                        a.control href=(crate::vpn::PATH) title="部署或管理 AeroP 3.1 节点"{(icon("network"))"VPN 节点"}
                     }
                     div.details{
                         (status(view,limits))

@@ -101,7 +101,7 @@ flowchart LR
 
 ## 使用文档
 
-v0.23.0 可在「主机概览 → VPN 节点」[部署和管理 Shadowrocket 节点](docs/Shadowrocket.md)。需要目标主机的 Docker 管理权限，部署会对外发布所选 TCP 和 UDP 端口。中心和目标 Agent 均需升级。
+从「主机概览 → VPN 节点」[一键部署 AeroP 3.1 网关](docs/AeroP31.md)。可选择全局或分流，下载客户端配置或显示配对二维码。目标机需要 Linux、Docker、TUN 和容器 NET_ADMIN。默认公开 42000 的 TCP 与 UDP。Aero 客户端扫码导入待对接。
 
 | 目标 | 入口 |
 | --- | --- |

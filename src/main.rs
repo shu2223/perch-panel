@@ -315,6 +315,10 @@ fn router_with(app: App, fleet: Option<fleet::Fleet>) -> Router {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if env::args().skip(1).eq(["--aerop31-node"]) {
+        return vpn::serve().await.map_err(|e| format!("AeroP 3.1: {e}"));
+    }
     if !cfg!(all(windows, feature = "desktop-demo"))
         && let Some(arg) = env::args().nth(1).filter(|s| s.starts_with("--fleet-"))
     {

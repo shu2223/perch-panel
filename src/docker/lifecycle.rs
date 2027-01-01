@@ -57,7 +57,10 @@ pub(super) fn managed(s: &Service, panel: u16) -> Option<Plan> {
     Some(plan)
 }
 fn eligible(s: &Service) -> bool {
-    s.project.is_none() && matches!(s.state.as_str(), "created" | "exited")
+    // Keep P3.1 identity destruction behind the node-specific confirmation and fleet grant.
+    s.name != crate::vpn::NAME
+        && s.project.is_none()
+        && matches!(s.state.as_str(), "created" | "exited")
 }
 fn reusable(snap: &Snapshot, name: &str, panel: u16) -> Option<Plan> {
     let data = snap.saved.iter().find(|v| v.name == name)?;
@@ -92,6 +95,9 @@ pub(super) fn controls(s: &Service, panel: u16) -> Markup {
             }
         }
         div.buttons.os-actions{
+            @if s.name==crate::vpn::NAME {
+                a.control href=(crate::vpn::PATH){"管理 P3.1 节点"}
+            }
             @if managed(s,panel).is_some()&&s.state=="running"&&!reserved(s){
                 a.control href=(format!("{url}/app/check")){"检查访问"}
                 a.control href=(format!("{url}/resources")){"调整资源"}

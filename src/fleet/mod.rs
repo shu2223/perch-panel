@@ -69,6 +69,12 @@ impl Call {
                 && self.path.len() < 8192,
             "无效路径"
         );
+        ensure!(
+            !(p.starts_with("/system/network/vpn")
+                && p != crate::vpn::PATH
+                && p != crate::vpn::DELETE),
+            "旧节点入口已停用，请同步升级管理中心和目标 Agent 后打开 AeroP 3.1 节点。"
+        );
         let base = p.split('/').nth(1).unwrap_or_default();
         ensure!(
             matches!(

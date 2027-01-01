@@ -72,7 +72,7 @@ async fn auth_required_for_host_and_docker_and_revoked_on_logout() {
         "/backups",
         "/notifications",
         "/system/network",
-        "/system/network/vpn",
+        "/system/network/vpn/p31",
         "/system/panel",
         "/system/processes/trends",
         "/system/processes/trends/a",

@@ -1,6 +1,13 @@
-//! One Shadowsocks endpoint per host. Status never contains the import secret.
+//! One AeroP 3.1 endpoint per host. Status never contains the import secret.
 mod docker;
+mod pair;
 mod qr;
+#[cfg(target_os = "linux")]
+mod runtime;
+
+use pair::{Bundle, Client, Pair, Policy};
+#[cfg(target_os = "linux")]
+pub(crate) use runtime::serve;
 mod view;
 
 use crate::{App, engine::Engine, jobs, model::Action};
@@ -11,15 +18,15 @@ use axum::{
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
 use bollard::models::ContainerStateStatusEnum as Status;
 use std::net::{IpAddr, Ipv4Addr};
 
-pub(crate) const PATH: &str = "/system/network/vpn";
-const DELETE: &str = "/system/network/vpn/delete";
-pub(crate) const NAME: &str = "perch-shadowrocket";
-pub(crate) const DEPLOY: &str = "部署节点";
-const METHOD: &str = "chacha20-ietf-poly1305";
+pub(crate) const PATH: &str = "/system/network/vpn/p31";
+pub(crate) const DELETE: &str = "/system/network/vpn/p31/delete";
+pub(crate) const NAME: &str = "perch-aerop31";
+pub(crate) const DEPLOY: &str = "部署 P3.1 节点";
+const DEFAULT_PORT: u16 = 42000;
 const CHANGED: &str = "节点已变化或操作与当前状态不符。请刷新后核对主机、容器和端口。";
 
 pub(crate) fn routes() -> Router<App> {
@@ -35,10 +42,14 @@ struct NodeInfo {
     port: u16,
     state: Status,
     published: bool,
+    healthy: bool,
+    connected: bool,
+    fingerprint: String,
+    restart_expected: bool,
 }
 impl NodeInfo {
     fn ready(&self) -> bool {
-        self.state == Status::RUNNING && self.published
+        self.state == Status::RUNNING && self.published && self.healthy
     }
     fn stopped(&self) -> bool {
         matches!(
@@ -49,12 +60,9 @@ impl NodeInfo {
 }
 pub(crate) struct Preview {
     info: NodeInfo,
-    password: String,
+    client: Client,
 }
 
-fn secret() -> String {
-    URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>())
-}
 fn public(ip: Ipv4Addr) -> bool {
     !(ip.is_private()
         || ip.is_link_local()
@@ -65,22 +73,9 @@ fn public(ip: Ipv4Addr) -> bool {
             [0 | 224..=255, ..] | [100, 64..=127, ..] | [198, 18..=19, ..] | [192, 0, 0, _]
         ))
 }
-fn valid_host(host: &str) -> bool {
-    if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return public(ip);
-    }
-    host.len() <= 253
-        && host.contains('.')
-        && host
-            .rsplit('.')
-            .next()
-            .is_some_and(|t| t.bytes().any(|c| c.is_ascii_alphabetic()))
-        && host.split('.').all(|s| {
-            (1..=63).contains(&s.len())
-                && !s.starts_with('-')
-                && !s.ends_with('-')
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+fn valid_host(host: &str, demo: bool) -> bool {
+    host.parse::<Ipv4Addr>()
+        .is_ok_and(|a| public(a) || (demo && a.is_documentation()))
 }
 fn candidate() -> Option<String> {
     let networks = sysinfo::Networks::new_with_refreshed_list().ok()?;
@@ -114,7 +109,7 @@ async fn show(State(app): State<App>) -> Response {
         Ok(Some(node)) => view::status(&app, &node),
         Ok(None) => {
             let host = if app.demo() {
-                "demo.example.org".into()
+                "192.0.2.25".into()
             } else {
                 tokio::task::spawn_blocking(candidate)
                     .await
@@ -123,7 +118,7 @@ async fn show(State(app): State<App>) -> Response {
                     .unwrap_or_default()
             };
             let used = crate::ops::occupied_ports(&app).await;
-            let port = (8388..=65535).find(|p| !used.contains(p));
+            let port = (DEFAULT_PORT..=65535).find(|p| !used.contains(p));
             view::setup(&app, &host, port)
         }
     }
@@ -132,10 +127,27 @@ async fn show(State(app): State<App>) -> Response {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, tag = "op", rename_all = "lowercase")]
 enum Request {
-    Deploy { host: String, port: String },
-    Start { id: String },
-    Stop { id: String },
-    Reveal { id: String, host: Option<String> },
+    Deploy {
+        host: String,
+        port: String,
+        mode: Option<String>,
+        routes: Option<String>,
+        dns: Option<String>,
+    },
+    Start {
+        id: String,
+    },
+    Stop {
+        id: String,
+    },
+    Reveal {
+        id: String,
+        host: Option<String>,
+    },
+    Download {
+        id: String,
+        host: Option<String>,
+    },
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,19 +167,46 @@ async fn change(
             "表单无效，请核对地址和端口。",
         );
     };
+    if app.node.ops.access.read_only() || crate::fleet::remote_read_only() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     match req {
-        Request::Deploy { host, port } => {
+        Request::Deploy {
+            host,
+            port,
+            mode,
+            routes,
+            dns,
+        } => {
             let host = host.trim().to_ascii_lowercase();
             let Ok(port) = port.parse::<u16>() else {
                 return view::failure(&app, StatusCode::BAD_REQUEST, "端口须为 1024–65535。");
             };
-            if !valid_host(&host) || port < 1024 || port == app.port {
+            if !valid_host(&host, app.demo()) || port < 1024 || port == app.port {
                 return view::failure(
                     &app,
                     StatusCode::BAD_REQUEST,
-                    "请填写公网 IPv4 或域名，端口须为 1024–65535 且不能与面板相同。",
+                    "请填写网关公网 IPv4，端口须为 1024–65535 且不能与面板相同。",
                 );
             }
+            let policy = match Policy::parse(
+                mode.as_deref().unwrap_or("full"),
+                routes.as_deref().unwrap_or(""),
+                dns.as_deref().unwrap_or("1.1.1.1"),
+            ) {
+                Ok(policy) => policy,
+                Err(msg) => return view::failure(&app, StatusCode::BAD_REQUEST, msg),
+            };
+            let endpoint = std::net::SocketAddrV4::new(host.parse().expect("validated IPv4"), port);
+            let generated =
+                tokio::task::spawn_blocking(move || Pair::generate(endpoint, policy)).await;
+            let Ok(Ok(pair)) = generated else {
+                return view::failure(
+                    &app,
+                    StatusCode::BAD_REQUEST,
+                    "无法生成 P3.1 配对。请检查 DNS 和 CIDR 是否为公网地址、避开网关地址，并确认私有临时目录可用。未创建容器。",
+                );
+            };
             let target = app.clone();
             jobs::start(&app, DEPLOY, NAME.into(), move |job| async move {
                 job.step("核对已知的 TCP 和 UDP 端口占用");
@@ -193,31 +232,48 @@ async fn change(
                             port,
                             state: Status::RUNNING,
                             published: true,
+                            healthy: true,
+                            connected: false,
+                            fingerprint: String::new(),
+                            restart_expected: true,
                         },
-                        password: secret(),
+                        client: pair.client,
                     });
-                    return Ok("仅模拟部署。未拉取镜像、占用端口或提供真实代理。".into());
+                    return Ok("仅模拟部署。未拉取镜像、占用端口或提供真实隧道。".into());
                 }
-                docker::deploy(&target, &Engine::connect().await?, &host, port, &job).await
+                docker::deploy(&target, &Engine::connect().await?, &host, port, pair, &job).await
             })
         }
         Request::Start { id } => operate(&app, &id, Operation::Start).await,
         Request::Stop { id } => operate(&app, &id, Operation::Stop).await,
-        Request::Reveal { id, host } => {
-            let host = host.as_deref().map(str::trim);
-            if host.is_some_and(|h| !valid_host(h)) {
-                return view::failure(
-                    &app,
-                    StatusCode::BAD_REQUEST,
-                    "请填写公网 IPv4 或直连域名。",
-                );
-            }
-            operate(&app, &id, Operation::Reveal(host)).await
-        }
+        Request::Reveal { id, host } => export(&app, &id, host, false).await,
+        Request::Download { id, host } => export(&app, &id, host, true).await,
     }
 }
 
+async fn export(app: &App, id: &str, host: Option<String>, download: bool) -> Response {
+    let host = host.as_deref().map(str::trim);
+    if host.is_some_and(|h| !valid_host(h, app.demo())) {
+        return view::failure(
+            app,
+            StatusCode::BAD_REQUEST,
+            "请填写有效的网关公网 IPv4 地址。",
+        );
+    }
+    operate(
+        app,
+        id,
+        Operation::Export {
+            host: host.and_then(|h| h.parse().ok()),
+            download,
+        },
+    )
+    .await
+}
 async fn remove(State(app): State<App>, Form(form): Form<Removal>) -> Response {
+    if app.node.ops.access.read_only() || crate::fleet::remote_read_only() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if form.confirm != "yes" {
         return StatusCode::BAD_REQUEST.into_response();
     }
@@ -225,31 +281,47 @@ async fn remove(State(app): State<App>, Form(form): Form<Removal>) -> Response {
 }
 
 #[derive(Clone, Copy)]
-enum Operation<'a> {
+enum Operation {
     Start,
     Stop,
     Remove,
-    Reveal(Option<&'a str>),
+    Export {
+        host: Option<Ipv4Addr>,
+        download: bool,
+    },
 }
-async fn operate(app: &App, id: &str, op: Operation<'_>) -> Response {
+async fn operate(app: &App, id: &str, op: Operation) -> Response {
     let result = run(app, id, op).await;
     let label = match op {
         Operation::Start => "启动",
         Operation::Stop => "停用",
         Operation::Remove => "移除",
-        Operation::Reveal(_) => "查看导入信息",
+        Operation::Export { download: true, .. } => "下载客户端配置",
+        Operation::Export { .. } => "查看配对二维码",
     };
     app.node
         .ops
-        .record(format!("Shadowrocket · {label}"), result.is_ok());
+        .record(format!("AeroP 3.1 · {label}"), result.is_ok());
     match result {
-        Ok(Some(uri)) => view::import(app, &uri),
+        Ok(Some(bundle)) if matches!(op, Operation::Export { download: true, .. }) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "application/zip"),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    "attachment; filename=perch-aerop31-client.zip",
+                ),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            bundle.zip,
+        )
+            .into_response(),
+        Ok(Some(bundle)) => view::import(app, id, &bundle),
         Ok(None) => Redirect::to(PATH).into_response(),
         Err(e) => view::failure(app, StatusCode::CONFLICT, &e),
     }
 }
 
-async fn run(app: &App, id: &str, op: Operation<'_>) -> Result<Option<String>, String> {
+async fn run(app: &App, id: &str, op: Operation) -> Result<Option<Bundle>, String> {
     let _guard = app
         .node
         .writes
@@ -260,12 +332,12 @@ async fn run(app: &App, id: &str, op: Operation<'_>) -> Result<Option<String>, S
         Operation::Start => matches!(node.state, Status::EXITED | Status::STOPPED),
         Operation::Stop => matches!(node.state, Status::RUNNING | Status::RESTARTING),
         Operation::Remove => node.stopped(),
-        Operation::Reveal(_) => node.ready(),
+        Operation::Export { .. } => node.ready(),
     };
     if !allowed {
         return Err(CHANGED.into());
     }
-    let password = if let Some(sim) = &app.node.simulation {
+    let pair = if let Some(sim) = &app.node.simulation {
         let mut demo = sim.lock().unwrap();
         let p = demo.1.as_mut().filter(|p| p.info.id == id).ok_or(CHANGED)?;
         match op {
@@ -281,7 +353,7 @@ async fn run(app: &App, id: &str, op: Operation<'_>) -> Result<Option<String>, S
                 demo.1 = None;
                 None
             }
-            Operation::Reveal(_) => Some(p.password.clone()),
+            Operation::Export { .. } => Some(p.client.clone()),
         }
     } else {
         let engine = Engine::connect().await?;
@@ -298,18 +370,16 @@ async fn run(app: &App, id: &str, op: Operation<'_>) -> Result<Option<String>, S
                 engine.remove_stopped(id).await?;
                 None
             }
-            Operation::Reveal(_) => Some(docker::password(&engine, id).await?),
+            Operation::Export { .. } => Some(docker::client(&engine, &node).await?),
         }
     };
-    if let (Operation::Reveal(host), Some(pass)) = (op, password) {
-        let host = host.unwrap_or(&node.host);
-        let user = URL_SAFE_NO_PAD.encode(format!("{METHOD}:{pass}"));
-        let tag = if app.demo() {
-            "Perch-Demo".into()
-        } else {
-            format!("Perch-{}", &id[..6])
-        };
-        return Ok(Some(format!("ss://{user}@{host}:{}#{tag}", node.port)));
+    if let (Operation::Export { host, .. }, Some(client)) = (op, pair) {
+        let original =
+            std::net::SocketAddrV4::new(node.host.parse().map_err(|_| CHANGED)?, node.port);
+        return client
+            .export(original, host)
+            .map(Some)
+            .map_err(|_| "客户端配置无效，或地址与 DNS、网段冲突。请核对后重试。".into());
     }
     Ok(None)
 }

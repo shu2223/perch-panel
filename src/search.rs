@@ -112,9 +112,9 @@ pub(crate) fn groups(host: Option<&Host>) -> [Group<'_>; 4] {
                 ),
                 (
                     crate::vpn::PATH,
-                    "Shadowrocket 节点",
-                    "在本机部署 Shadowsocks，扫码导入手机",
-                    "VPN 小火箭 SS 代理 二维码 节点",
+                    "AeroP 3.1 节点",
+                    "部署 VPN 网关，生成二维码和客户端配置包",
+                    "VPN AeroP P3.1 隧道 二维码 节点",
                 ),
                 (
                     "/notifications",
@@ -556,7 +556,7 @@ mod tests {
                 .into_string()
         };
         assert!(first(&["系统维护"]).contains("/system/maintenance"));
-        assert!(first(&["小火箭"]).contains(crate::vpn::PATH));
+        assert!(first(&["p3.1"]).contains(crate::vpn::PATH));
         assert!(first(&["提权"]).contains("/center/access"));
         assert!(first(&["归档"]).contains("/system/services/history"));
         assert!(first(&["登录与安全"]).contains("/system/access"));

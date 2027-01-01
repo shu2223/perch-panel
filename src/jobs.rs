@@ -287,7 +287,8 @@ async fn detail(State(app): State<App>, Path(id): Path<String>) -> Response {
                     @if !fail && let Some(id)=&state.container {
                         form method="post" action=(crate::vpn::PATH){
                             input type="hidden" name="id" value=(id);
-                            button.primary name="op" value="reveal"{"导入 Shadowrocket · 显示含密码的二维码"}
+                            button.primary name="op" value="reveal"{"显示 P3.1 二维码 · 含客户端私钥"}
+                            button.control name="op" value="download"{"下载客户端配置 ZIP"}
                         }
                     }
                     a.control href=(crate::vpn::PATH){"检查节点"}

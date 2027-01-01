@@ -149,6 +149,11 @@ fn rebuild(
             "enctype" if value == "multipart/form-data" => value.into(),
             "id" | "form" | "for" | "list" | "popovertarget" | "aria-describedby"
             | "aria-labelledby" => format!("node-{value}"),
+            "width"
+                if tag == "svg" && value.parse::<u16>().is_ok_and(|w| (1..=1200).contains(&w)) =>
+            {
+                value.into()
+            }
             "class"
             | "title"
             | "aria-label"
@@ -330,10 +335,11 @@ async fn handle(app: &App, f: &Fleet, req: Request) -> Result<Response> {
                         @if path == crate::vpn::PATH {
                             @let values:Params = form_urlencoded::parse(fields.as_bytes()).into_owned().collect();
                             @match values.get("op").map(String::as_str) {
-                                Some("deploy") => p{"部署 Shadowrocket 节点，导入地址 " code{(values.get("host").map_or("",String::as_str))":"(values.get("port").map_or("",String::as_str))}"。Docker 将向全部 IPv4 网卡发布该端口的 TCP 和 UDP，持有配置的人可以使用这台主机的流量。"},
-                                Some("reveal") => p{"显示此主机的导入二维码和链接，包含节点密码。请确保周围没有旁观者。"},
-                                Some("start") => p{"重新启动节点，恢复对外端口和原有密码。"},
-                                Some("stop") => p{"停用节点会断开现有连接，保留密码。"},
+                                Some("deploy") => p{"部署 AeroP 3.1 VPN 网关，导入地址 " code{(values.get("host").map_or("",String::as_str))":"(values.get("port").map_or("",String::as_str))}"。客户端模式 "(values.get("mode").map_or("full",String::as_str))" · 网段 "(values.get("routes").map_or("",String::as_str))" · DNS "(values.get("dns").map_or("1.1.1.1",String::as_str))"。向全部 IPv4 网卡发布该端口的 TCP 和 UDP，容器需要 /dev/net/tun 和 NET_ADMIN，在容器内启用转发与 NAT。持有配置的人可使用该主机的出口。"},
+                                Some("download") => p{"下载此主机的客户端配置 ZIP，包含客户端私钥。请仅在可信设备保存。"},
+                                Some("reveal") => p{"显示此主机的导入二维码和链接，包含客户端私钥。请确保周围没有旁观者。"},
+                                Some("start") => p{"重新启动节点，恢复 TCP 和 UDP 端口和原有密钥。"},
+                                Some("stop") => p{"停用节点会断开现有连接，保留密钥。"},
                                 _ => {}
                             }
                         }
@@ -394,7 +400,11 @@ async fn handle(app: &App, f: &Fleet, req: Request) -> Result<Response> {
                         (header::CONTENT_TYPE, "application/octet-stream"),
                         (
                             header::CONTENT_DISPOSITION,
-                            "attachment; filename=perch-download",
+                            if path == crate::vpn::PATH && kind == "application/zip" {
+                                "attachment; filename=perch-aerop31-client.zip"
+                            } else {
+                                "attachment; filename=perch-download"
+                            },
                         ),
                     ],
                     bytes,
