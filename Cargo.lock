@@ -1921,7 +1921,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "perch-panel"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "aerop3",
  "anyhow",
@@ -1935,6 +1935,7 @@ dependencies = [
  "ipnet",
  "k8s-openapi",
  "kube",
+ "libc",
  "maud",
  "qrcode",
  "rand",

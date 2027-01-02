@@ -1,6 +1,6 @@
 [package]
 name = "perch-panel"
-version = "0.25.0"
+version = "0.26.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -51,6 +51,7 @@ scraper = { version = "0.29", default-features = false }
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 rustix = { version = "1", features = ["fs", "process"] }
 
 # Tests inherit these settings. Keep source locations without per-build incremental caches.

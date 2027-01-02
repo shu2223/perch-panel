@@ -3,7 +3,8 @@
   const form = el('enroll'), inputs = form.elements, demo = form.dataset.demo === 'true';
   const pwd = el('pwd').querySelector('input'), key = el('key').querySelector('textarea');
   const start = el('start'), box = el('copy-box'), output = el('progress');
-  let manual = false, fingerprint = '', job = '', busy = false, attempts = 0;
+  const choice = el('host-key');
+  let manual = false, scanned = null, job = '', busy = false, attempts = 0;
   function say(text, warn = false) {
     output.textContent = text;
     output.classList.toggle('warn', warn);
@@ -20,12 +21,14 @@
     el('key').hidden = !privateKey;
     pwd.disabled ||= privateKey;
     key.disabled ||= !privateKey;
-    key.required = privateKey;
+    pwd.required = !!scanned && !privateKey;
+    key.required = !!scanned && privateKey;
   }
   function reset() {
-    fingerprint = '';
+    scanned = null;
+    choice.replaceChildren();
     el('verify').hidden = true;
-    start.textContent = manual ? '生成安装命令' : '立即安装';
+    start.textContent = manual ? '生成安装命令' : '读取 SSH 指纹';
     lock(false);
   }
   function mode(value) {
@@ -46,8 +49,15 @@
   mode(false);
   el('manual').onclick = () => mode(true);
   el('auto').onclick = () => mode(false);
+  function showKey() {
+    const type = choice.selectedOptions[0].dataset.type;
+    el('fingerprint').textContent = choice.value;
+    el('key-check').textContent = 'ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_' + type + '_key.pub';
+  }
   form.oninput = e => {
-    if (e.target === inputs.auth) pwd.value = key.value = '';
+    if (e.target === choice) return showKey();
+    if (e.target === pwd || e.target === key) return;
+    if ([inputs.host, inputs.port, inputs.user, inputs.auth].includes(e.target)) pwd.value = key.value = '';
     if (!busy) reset();
   };
   async function send(data) {
@@ -134,11 +144,20 @@
     const data = Object.fromEntries(new FormData(form));
     lock(true);
     try {
-      if (!manual && !fingerprint) {
+      if (!manual && (!scanned || scanned.host !== data.host || scanned.port !== data.port)) {
         say('正在读取 SSH 主机指纹…');
         const r = await send({op:'scan',host:data.host,port:data.port});
-        fingerprint = r.fingerprint;
-        el('fingerprint').textContent = fingerprint;
+        if (!r.keys?.length) throw Error('没有可核对的 SSH 主机密钥，请刷新页面后重新读取');
+        choice.replaceChildren();
+        for (const k of r.keys) {
+          const rsa = k.algorithm === 'ssh-rsa';
+          const label = rsa ? 'RSA（仅 SHA-2 签名）' : k.algorithm;
+          const option = new Option(label + ' · ' + k.bits + ' 位', k.fingerprint);
+          option.dataset.type = rsa ? 'rsa' : k.algorithm === 'ssh-ed25519' ? 'ed25519' : 'ecdsa';
+          choice.add(option);
+        }
+        scanned = {host:data.host, port:data.port};
+        showKey();
         el('verify').hidden = false;
         start.textContent = '指纹一致，确认安装';
         say('');
@@ -150,7 +169,7 @@
       data.op = manual ? 'command' : 'install';
       if (!manual) {
         data.secret = data.auth === 'key' ? key.value : pwd.value;
-        data.fingerprint = fingerprint;
+        data.fingerprint = el('fingerprint').textContent;
       }
       pwd.value = key.value = '';
       const r = await send(data);

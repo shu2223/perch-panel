@@ -4,8 +4,8 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 
 pub(super) async fn show(Extension(f): Extension<Fleet>) -> Response {
-    let address = f.0.lock().unwrap().state.leader.address.clone();
-    page(1, form(&address, false))
+    let db = f.0.lock().unwrap();
+    page(1, form(&db.state.leader.address, Some(&db.state.cert)))
 }
 
 pub(super) async fn submit(
@@ -143,7 +143,9 @@ async fn handle(app: App, f: Fleet, input: Params) -> Result<Value> {
     ensure!(cfg!(target_os = "linux"), "全自动安装需要 Linux 管理中心");
     let mut data = json!({"host":ip.to_string(),"port":port.to_string(),"op":op});
     if op == "scan" {
-        return Ok(json!({"fingerprint":ssh(&data).await?}));
+        let keys: Value =
+            serde_json::from_str(&ssh(&data).await?).context("无法读取 SSH 主机密钥列表")?;
+        return Ok(json!({"keys":keys}));
     }
     let user = field("user");
     ensure!(
@@ -164,7 +166,11 @@ async fn handle(app: App, f: Fleet, input: Params) -> Result<Value> {
         "请检查登录密码或私钥"
     );
     ensure!(
-        field("fingerprint").starts_with("SHA256:"),
+        field("fingerprint")
+            .strip_prefix("SHA256:")
+            .is_some_and(|fp| base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode(fp)
+                .is_ok_and(|b| b.len() == 32)),
         "请先核对 SSH 指纹"
     );
     let name = field("name").trim();
@@ -251,34 +257,68 @@ async fn ssh(data: &Value) -> Result<String> {
         .context("安装超时，请先检查远端服务")??;
     match out.status.code() {
         Some(0) => Ok(String::from_utf8(out.stdout)?.trim().to_string()),
-        Some(10) => bail!("未获取 SSH 主机指纹。请核对 IP、端口、防火墙和 Ed25519 主机密钥"),
+        Some(10) => bail!(
+            "未获取 SSH 主机指纹。请检查 IP、端口、防火墙、sshd 和可用的 Ed25519、ECDSA 或 RSA 主机密钥"
+        ),
         Some(11) => bail!("SSH 主机指纹变化，未登录。请通过服务商控制台重新核对"),
-        Some(255) => bail!("SSH 登录失败。请检查账号、密码或未加密的私钥，以及服务器的登录策略"),
+        Some(15) => bail!("读取 SSH 主机指纹超时，未登录。请检查中心到新服务器的网络和 SSH 端口"),
+        Some(16) => bail!(
+            "未发现可用的安全主机密钥。请检查 Ed25519、ECDSA 或至少 2048 位且支持 SHA-2 的 RSA 密钥"
+        ),
+        Some(17) => bail!(
+            "无法协商安全的 SSH 算法。请检查所选主机密钥和服务端配置，RSA 必须支持 SHA-2 签名"
+        ),
+        Some(18) => bail!("SSH 认证失败。请核对用户名、密码或无口令私钥，并检查该账号的登录策略"),
+        Some(19) => bail!(
+            "SSH 已登录，但 sudo 未能执行安装。请核对该账号的免密 sudo 权限，或改用一条命令安装"
+        ),
+        Some(255) => bail!("SSH 连接失败或中断。请检查端口、sshd 日志和远端服务状态"),
         Some(13) => bail!("连接超时，请先检查目标机的 perch-agent 服务，避免重复安装"),
         Some(14) => bail!("中心需要 Linux、Python 3 和 openssh-client"),
-        Some(21) => bail!("请检查是否已有 Agent，以及新主机能否连接中心接入地址、证书是否匹配"),
+        Some(26) => bail!(
+            "新服务器无法连接中心或建立 TLS，未发送配对授权。请从新服务器检查中心地址、端口和私密隧道"
+        ),
+        Some(27) => bail!("中心证书不匹配，未发送配对授权。请核实中心身份和隧道转发目标"),
+        Some(28) => {
+            bail!("未收到有效的配对响应。请检查中心连接及一次性授权是否已过期、被使用或作废")
+        }
+        Some(127) => bail!("无法启动安装程序。请检查新服务器的 /usr/bin/python3 和 sudo"),
         Some(22) => bail!("目标需要 Ubuntu、systemd 和 x86_64 或 ARM64 架构"),
         Some(23) => bail!("检测到已有 Perch 服务或数据，未覆盖。请检查原服务和迁移说明"),
-        Some(24) => bail!("安装包下载或校验失败，请检查 GitHub 访问和对应架构版本"),
+        Some(24) => bail!(
+            "安装包传输或校验失败。请检查中心连接、隧道和新服务器磁盘空间。跨架构安装还需检查 GitHub 和对应版本的发行包"
+        ),
         Some(25) => bail!(
             "服务安装或自检失败。请检查 systemctl status perch-agent 及 /var/lib/perch-agent 中保留的目录"
         ),
         _ => bail!("请检查目标机 Python 3、root 或免密 sudo 权限及已有服务"),
     }
 }
-pub(crate) fn form(address: &str, demo: bool) -> Html {
-    let local = address.starts_with("127.")
-        || address.starts_with("localhost:")
-        || address.starts_with("[::1]:");
+pub(crate) fn form(address: &str, certificate: Option<&str>) -> Html {
+    let demo = certificate.is_none();
+    let local = address.rsplit_once(':').is_some_and(|(host, _)| {
+        host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.to_canonical().is_loopback())
+    });
     html! {
         div.row.title{h1{"添加主机"}a.control href="/fleet/servers"{"返回服务器"}}
         @if demo{div.warn{"演示预览 · 不要输入真实凭据。不会连接服务器或生成命令。"}}
         p{"新主机需运行 Ubuntu、Python 3 和 systemd，能连接管理中心 " code{(address)} "。无需 Docker。"}
         @if local{
-            div.warn{"中心接入地址指向本机。新服务器需要先建立到中心的私密隧道，否则无法配对。安装不会开放公网端口。"
-            details{summary{"查看隧道示例"}p{"在新服务器另一个终端运行，替换用户名和中心 IP，保持连接。断开后 Agent 会离线。"}
-            pre{("ssh -NT -o ExitOnForwardFailure=yes -L ".to_owned()+address+":"+address+" 用户名@中心IP")}}}
+            div.warn{"此地址在新服务器上指向新服务器自己。两种安装方式都需要先从新服务器建立到中心的私密隧道，并持续保持连接。隧道断开后 Agent 会离线。"}
+            details{summary{"建立和验证私密隧道"}p{"在新服务器另一个终端运行，替换中心的 SSH 用户名和 IP，通过可信控制台核对中心 SSH 指纹。保持窗口打开，无需开放公网接入端口。"}
+                pre{("ssh -NT -o ExitOnForwardFailure=yes -L ".to_owned()+address+":"+address+" 用户名@中心IP")}
+                @if let Some(cert) = certificate.and_then(|value| B64.decode(value).ok()) {
+                    p{"在新服务器另一个终端检查隧道。输出首列应与下方中心 TLS 证书的 SHA256 一致。没有输出或不一致时请停止，检查转发目标。"}
+                    pre{(format!("openssl s_client -connect {address} </dev/null 2>/dev/null | openssl x509 -outform DER | sha256sum"))}
+                    code{(format!("{:x}",Sha256::digest(cert)))}
+                }
+            }
         }
+        p.muted{"安装程序会从新服务器连接中心并核验中心证书。连接或核验失败会在安装 Agent 前停止。"}
         section.panel.live-panel.add-host{
             div.buttons{
                 button.primary type="button" id="auto" aria-pressed="true"{"全自动安装"}
@@ -287,7 +327,7 @@ pub(crate) fn form(address: &str, demo: bool) -> Html {
             form.stack id="enroll" autocomplete="off" method="post" action="/fleet/add" data-demo=(demo){
                 label{"主机名称" input name="name" maxlength="128" placeholder="选填，默认使用 IP 地址";}
                 div id="ssh"{
-                    p{"使用 root 或免密 sudo 账号。凭据仅用于本次连接，不会保存。"}
+                    p{"使用 root 或免密 sudo 账号。可先读取指纹再填写密码或私钥，凭据仅用于本次连接，不会保存。"}
                     div.stack{
                         label{"新服务器 IP" input name="host" required placeholder="例如 10.0.0.8";}
                         label{"SSH 端口" input name="port" type="number" min="1" max="65535" required value="22";}
@@ -301,11 +341,12 @@ pub(crate) fn form(address: &str, demo: bool) -> Html {
                 p.muted{"只读可查看状态和日志，日志可能含敏感信息。标准可管理 Docker，可能取得整机控制权。完全权限持续以 root 运行。"}
                 p{"安装时需要 root 或 sudo 执行此中心提供的程序，请确认信任该中心。安装后 Agent 按所选权限运行、开机自启并自动配对。"}
                 div id="verify" hidden{
-                    p.warn{"首次连接，请通过服务商控制台核对指纹。确认前不会发送登录凭据。"}
+                    p.warn{"请通过服务商控制台独立核对所选主机密钥的完整 SHA256 指纹。不同请停止。确认前不会发送登录凭据。"}
+                    label{"SSH 主机密钥" select id="host-key"{}}
                     code id="fingerprint"{}
-                    details{summary{"如何核对？"}p{"在服务商控制台执行以下命令，对比 SHA256 后的完整内容。不同请停止。"}pre{"ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"}}
+                    details{summary{"如何核对？"}p{"在新服务器的服务商控制台执行下方命令。若密钥存放位置不同，请核实 sshd 实际使用的公钥路径。"}pre id="key-check"{}}
                 }
-                div.buttons{button.primary id="start" disabled[demo]{"立即安装"}}
+                div.buttons{button.primary id="start" disabled[demo]{"读取 SSH 指纹"}}
             }
             div id="copy-box" hidden{
                 p.warn{"仅在新服务器的 Bash 终端粘贴。命令含 10 分钟内有效的一次性授权，持有者可接入。请勿分享，使用后清空剪贴板并检查终端历史。"}

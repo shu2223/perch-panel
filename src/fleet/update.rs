@@ -12,6 +12,7 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(super) mod feed;
+pub(super) mod supervisor;
 mod trial;
 pub(super) use trial::{previous, probe, rollback, stage_center};
 
@@ -231,7 +232,19 @@ pub(super) fn status() -> Value {
         return Value::Null;
     }
     let publisher = feed::key().ok().map(|k| digest(&B64.encode(k)));
-    table().and_then(|db|Ok(db.query_row("SELECT current,trial,result FROM versions",[],|r|Ok(json!({"publisher":publisher,"current":r.get::<_,i64>(0)?,"trial":r.get::<_,i64>(1)?,"result":r.get::<_,String>(2)?})))?)).unwrap_or(Value::Null)
+    let supervisor = env::var(supervisor::VERSION_ENV).ok();
+    let Ok(db) = table() else { return Value::Null };
+    db.query_row("SELECT current,trial,result FROM versions", [], |row| {
+        Ok(json!({
+            "publisher": publisher,
+            "current": row.get::<_,i64>(0)?,
+            "trial": row.get::<_,i64>(1)?,
+            "result": row.get::<_,String>(2)?,
+            "supervisor": supervisor,
+            "compatibility": env::var_os(supervisor::BRIDGE_ENV).is_some()
+        }))
+    })
+    .unwrap_or(Value::Null)
 }
 pub(super) fn needs_restart() -> bool {
     let pending = status()["trial"].as_i64().unwrap_or(0);
@@ -257,25 +270,20 @@ pub(super) fn healthy() -> Result<()> {
 }
 fn verified(serial: i64) -> Result<PathBuf> {
     if serial == 0 {
-        return Ok(env::current_exe()?);
+        return supervisor::original();
     }
     let dir = root()?.join(format!("release-{serial}"));
     let r = Release::parse(&fs::read_to_string(dir.join("manifest.json"))?)?;
     let file = dir.join("perch-panel.exe");
-    let mut hash = Sha256::new();
-    let bytes = std::io::copy(&mut fs::File::open(&file)?, &mut hash)?;
     ensure!(
-        serial == r.serial
-            && r.platform == platform()
-            && r.bytes == bytes
-            && format!("{:x}", hash.finalize()) == r.sha256,
+        serial == r.serial && r.platform == platform(),
         "已安装版本校验失败"
     );
+    r.check_file(&file)?;
     Ok(file)
 }
 pub(super) fn supervise() -> Result<()> {
-    let _instance = Store::open()?;
-    drop(_instance);
+    drop(Store::open()?);
     let lock = fs::File::options()
         .create(true)
         .truncate(false)
@@ -283,6 +291,7 @@ pub(super) fn supervise() -> Result<()> {
         .open(root()?.join("supervisor.lock"))?;
     lock.try_lock()?;
     let db = table()?;
+    supervisor::recover_interruption(&db)?;
     loop {
         let (current, trial) = db.query_row("SELECT current,trial FROM versions", [], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
@@ -291,10 +300,9 @@ pub(super) fn supervise() -> Result<()> {
             let ok = || -> Result<_> {
                 db.execute("UPDATE versions SET ready=0", [])?;
                 let file = verified(trial.max(0)).context("程序校验失败")?;
+                supervisor::select(&file, trial)?;
                 trial::prepare(current, trial).context("管理配置备份失败")?;
-                Command::new(file)
-                    .args(env::args().skip(2))
-                    .env("PERCH_FLEET_SUPERVISED", "1")
+                supervisor::worker(file)
                     .env("PERCH_FLEET_TRIAL", trial.to_string())
                     .spawn()
                     .context("启动候选程序失败")
@@ -327,15 +335,11 @@ pub(super) fn supervise() -> Result<()> {
                     let _ = c.kill();
                     let _ = c.wait();
                 }
-                let _ = feed::pause();
-                let _ = feed::record(&format!("切换失败 · {reason} · 尝试恢复原程序"));
-                db.execute(
-                    "UPDATE versions SET trial=0,ready=0,result='rolled_back'",
-                    [],
-                )?;
+                supervisor::reject(&db, &reason)?;
                 continue;
             }
             let tx = db.unchecked_transaction()?;
+            tx.execute("DELETE FROM preferences WHERE key='supervisor_trial'", [])?;
             tx.execute(
                 "INSERT OR REPLACE INTO preferences VALUES('previous',?)",
                 [current.to_string()],
@@ -345,6 +349,7 @@ pub(super) fn supervise() -> Result<()> {
                 [],
             )?;
             tx.commit()?;
+            supervisor::disarm();
             let outcome = if trial < current {
                 "回退成功"
             } else {
@@ -356,10 +361,9 @@ pub(super) fn supervise() -> Result<()> {
             ));
             candidate.unwrap()
         } else {
-            Command::new(verified(current)?)
-                .args(env::args().skip(2))
-                .env("PERCH_FLEET_SUPERVISED", "1")
-                .spawn()?
+            let file = verified(current)?;
+            supervisor::select(&file, 0)?;
+            supervisor::worker(file).spawn()?
         };
         let status = child.wait()?;
         if status.code() != Some(42) {

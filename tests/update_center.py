@@ -2,9 +2,10 @@
 
 from fleet_update import Supervised, b64, until, BIN
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
-import http.client, json, subprocess, sys, tempfile, urllib.parse, re, time
+import http.client, json, subprocess, sys, tempfile, urllib.parse, re, time, sqlite3
+import platform as host
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from sign_update import publish
@@ -31,6 +32,12 @@ def page(node, **fields):
 
 def version(path):
     return subprocess.check_output([path, "--version"], text=True).split()[-1]
+
+
+def local_platform():
+    machine = host.machine().lower()
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    return f"{host.system().lower()}-{arch}"
 
 
 def run(root, stack, new, account=False):
@@ -113,6 +120,10 @@ def run(root, stack, new, account=False):
         assert a.peer(a.id)["info"]["version"] == expected
 
     verified_restart("更新成功 · 已通过启动检查", target)
+    if tuple(map(int, target.split("."))) >= (0, 26, 0):
+        until(lambda: page(a)[1].count("监督程序 " + target + " · ") == 3)
+        for agent in (b, c):
+            assert a.peer(agent.id)["info"]["update"]["supervisor"] == target
     assert list(a.dir.glob("backup-*/fleet.sqlite"))
     code, response = page(a, op="rollback", ids=a.id, confirm="yes", previous="0", **context)
     assert code == 303, (code, re.findall('class="warn">([^<]+)', response))
@@ -132,6 +143,8 @@ def failures(root, stack):
     a.id = a.cli("--fleet-init")
     a.start()
     until(a.login)
+    if tuple(map(int, version(BIN).split("."))) >= (0, 26, 0):
+        assert "监督程序 " + version(BIN) + " · 版本一致" in page(a)[1]
     a.add(b, "one")
     a.add(c, "two")
     platform = until(lambda: (a.peer(b.id)["info"] or {}).get("platform"))
@@ -161,15 +174,20 @@ def failures(root, stack):
     print("PASS corrupt package, batch halted, failed trial recovery and schedule controls")
 
 
-def schedule_failure(root, stack):
+def scheduled(root, stack, new=None):
     a = Supervised(root, "center")
     stack.callback(a.stop)
-    a.env["PERCH_UPDATE_PUBLIC_KEY"] = b64(Ed25519PrivateKey.generate().public_key().public_bytes_raw())
-    a.env["PERCH_FLEET_RELEASES"] = str(root / "offline")
+    key = Ed25519PrivateKey.generate()
+    a.env["PERCH_UPDATE_PUBLIC_KEY"] = b64(key.public_key().public_bytes_raw())
+    source = root / "feed"
+    a.env["PERCH_FLEET_RELEASES"] = str(source)
     a.id = a.cli("--fleet-init")
     a.start()
     until(a.login)
     assert page(a, op="off")[0] == 303
+    if new:
+        target = version(new)
+        publish(source, key, target, "scheduled", {local_platform(): new.read_bytes()})
     # The first scheduler tick happens eight seconds after startup.
     assert (
         page(
@@ -183,15 +201,55 @@ def schedule_failure(root, stack):
         )[0]
         == 303
     )
+    if new:
+        until(lambda: page(a)[0] == 303 and a.login(), 110)
+        until(lambda: "更新成功 · 已通过启动检查" in page(a)[1])
+        assert a.peer(a.id)["info"]["version"] == target
+        assert "监督程序 " + target + " · " in page(a)[1]
+        print("PASS scheduled center upgrade includes supervisor")
+        return
     until(lambda: "定时安装检查失败" in page(a)[1], 85)
     assert "定时安装已关闭" in page(a)[1]
     print("PASS scheduled check runs and pauses on missing feed")
 
 
+def interrupted_supervisor(root, stack):
+    a = Supervised(root, "recovery")
+    stack.callback(a.stop)
+    a.env["PERCH_FLEET_RELEASES"] = str(root / "offline")
+    a.env["PERCH_UPDATE_PUBLIC_KEY"] = b64(Ed25519PrivateKey.generate().public_key().public_bytes_raw())
+    a.cli("--fleet-init")
+    a.start()
+    until(a.login)
+    assert "监督程序 " + version(BIN) + " · 版本一致" in page(a)[1]
+    a.stop()
+    # Simulate loss of the new supervisor between exec and health commit.
+    with closing(sqlite3.connect(a.dir / "upgrade.sqlite")) as db, db:
+        db.execute("UPDATE versions SET trial=270000,ready=1,result='staged'")
+        db.execute("INSERT INTO preferences VALUES('supervisor_trial','270000')")
+        db.execute("INSERT OR REPLACE INTO preferences VALUES('schedule','interrupted')")
+    a.start()
+    until(a.login)
+    html = page(a)[1]
+    assert "监督程序试运行中断" in html and "定时安装已关闭" in html
+    with closing(sqlite3.connect(a.dir / "upgrade.sqlite")) as db:
+        assert db.execute("SELECT current,trial,ready,result FROM versions").fetchone() == (0,0,0,"rolled_back")
+        assert not db.execute("SELECT 1 FROM preferences WHERE key='supervisor_trial'").fetchone()
+    print("PASS interrupted handoff rejected, original pair and disabled schedule verified")
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-        run(Path(tmp), stack, Path(sys.argv[2]).resolve(), "--account" in sys.argv[3:])
+    if len(sys.argv) > 2:
+        new = Path(sys.argv[2]).resolve()
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            run(Path(tmp), stack, new, "--account" in sys.argv[3:])
+        if tuple(map(int, version(new).split("."))) >= (0, 26, 0):
+            with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+                scheduled(Path(tmp), stack, new)
+    else:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            interrupted_supervisor(Path(tmp), stack)
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         failures(Path(tmp), stack)
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-        schedule_failure(Path(tmp), stack)
+        scheduled(Path(tmp), stack)

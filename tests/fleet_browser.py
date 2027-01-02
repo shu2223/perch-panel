@@ -12,25 +12,61 @@ from fleet import Node, until
 def check_ssh_form(page):
     # Simulate the SSH endpoint only. The real handshake is exercised separately on Linux.
     requests = []
+    rsa_only = False
     def reply(route):
         data = parse_qs(route.request.post_data or "")
         requests.append(data)
-        response = {"scan": {"fingerprint": "SHA256:example"}, "install": {"job": "job1"},
+        response = {"scan": {"keys": [
+                        {"algorithm": "ssh-ed25519", "bits": 256, "fingerprint": "SHA256:first"},
+                        {"algorithm": "ssh-rsa", "bits": 3072, "fingerprint": "SHA256:example"}]},
+                    "install": {"job": "job1"},
                     "status": {"state": "failed", "message": "SSH 登录失败", "paired": False}}
+        if rsa_only:
+            response["scan"]["keys"].pop(0)
         route.fulfill(json=response[data["op"][0]])
 
     page.route("**/fleet/add", reply)
+    assert "新服务器自己" in page.locator("main").inner_text()
     page.locator("#ssh input[name=host]").fill("192.0.2.7")
     page.locator("#pwd input").fill("test-only")
     page.locator("#start").click()
     page.locator("#fingerprint").wait_for()
     assert set(requests[0]) == {"op", "host", "port"}
+    assert page.locator("#fingerprint").inner_text() == "SHA256:first"
+    page.locator("#host-key").select_option(index=1)
+    assert page.locator("#fingerprint").inner_text() == "SHA256:example"
+    assert "ssh_host_rsa_key.pub" in page.locator("#verify").text_content()
+    page.locator("#ssh input[name=port]").fill("2222")
+    assert not page.locator("#verify").is_visible()
+    assert page.locator("#pwd input").input_value() == ""
+    page.locator("#start").click()
+    page.locator("#fingerprint").wait_for()
+    assert set(requests.pop()) == {"op", "host", "port"}
+    page.locator("#host-key").select_option(index=1)
+    page.locator("#pwd input").fill("test-only")
+    assert page.locator("#verify").is_visible()
     page.locator("#start").click()
     page.get_by_text("SSH 登录失败", exact=False).wait_for()
     assert requests[1]["secret"] == ["test-only"] and requests[1]["level"] == ["read"]
     assert requests[1]["fingerprint"] == ["SHA256:example"]
     assert set(requests[2]) == {"op", "job"}
     assert page.locator("#pwd input").input_value() == "" and page.locator("#start").is_enabled()
+
+    requests.clear()
+    rsa_only = True
+    page.locator("#ssh select").select_option("key")
+    page.locator("#key textarea").fill("test-only-private-key")
+    page.locator("#start").click()
+    page.locator("#fingerprint").wait_for()
+    assert set(requests[0]) == {"op", "host", "port"}
+    assert page.locator("#host-key option").count() == 1
+    assert "3072" in page.locator("#host-key").inner_text()
+    assert page.locator("#fingerprint").inner_text() == "SHA256:example"
+    page.locator("#start").click()
+    page.get_by_text("SSH 登录失败", exact=False).wait_for()
+    assert requests[1]["auth"] == ["key"] and requests[1]["secret"] == ["test-only-private-key"]
+    assert requests[1]["fingerprint"] == ["SHA256:example"]
+    assert page.locator("#key textarea").input_value() == ""
     page.unroute("**/fleet/add", reply)
 
 

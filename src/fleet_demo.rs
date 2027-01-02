@@ -178,7 +178,7 @@ pub fn routes(root: Router, center: App) -> Router {
         .route("/scenario/{mode}", post(scenario))
         .route("/fleet", get(overview))
         .route("/fleet/servers", get(servers))
-        .route("/fleet/add",get(||async{page(1,crate::fleet::add_form("10.0.0.1:9443",true))}))
+        .route("/fleet/add",get(||async{page(1,crate::fleet::add_form("10.0.0.1:9443",None))}))
         .route("/fleet/alerts", get(alerts))
         .route("/fleet/jobs", get(jobs))
         .route("/fleet/settings", get(settings))

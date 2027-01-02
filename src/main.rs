@@ -327,6 +327,7 @@ async fn main() -> Result<(), String> {
     if let Some(result) = panel::command(&env::args().skip(1).collect::<Vec<_>>()) {
         return result.map_err(str::to_owned);
     }
+    fleet::enter_service().map_err(|e| format!("{e:#}"))?;
     const DESKTOP: bool = cfg!(all(windows, feature = "desktop-demo"));
     let mut demo = DESKTOP;
     #[cfg(all(windows, feature = "desktop-demo"))]

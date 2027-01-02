@@ -23,6 +23,12 @@ def test(root, stack):
     a.cli("--fleet-init")
     a.start()
     until(a.login)
+    existing = []
+    for name in ("existing-1", "existing-2"):
+        node = Node(root, name, "read")
+        stack.callback(node.stop)
+        a.add(node, name, "read")
+        existing.append((node.id, name))
     page = request(a, "/fleet/add")
     assert "全自动安装" in page and "一条命令安装" in page
     post = lambda **kw: request(a, "/fleet/add", kw)
@@ -37,6 +43,7 @@ def test(root, stack):
         with socket.create_connection(("127.0.0.1", a.tls), timeout=20) as raw:
             with ssl._create_unverified_context().wrap_socket(raw) as sock:
                 assert hashlib.sha256(sock.getpeercert(True)).hexdigest() == payload["pin"]
+                assert payload["pin"] in page and "openssl s_client" in page
                 f = sock.makefile("rb")
                 def read():
                     return json.loads(f.read(struct.unpack(">I", f.read(4))[0]))
@@ -64,9 +71,12 @@ def test(root, stack):
         n.id = n.cli("--fleet-join", json.dumps(ticket))
         n.start()
     until(lambda: post(op="status", job=job)["state"] == "ready")
-    assert len(a.info()["nodes"]) == 2
+    assert len(a.info()["nodes"]) == 4
+    for identity, name in existing:
+        peer = a.peer(identity)
+        assert peer["online"] and peer["name"] == name and peer["level"] == "read"
     assert all(not n["pending"] for n in a.info()["nodes"])
-    print("automatic pairing and single use OK")
+    print("automatic pairing, single use and two existing agents unchanged OK")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,22 @@ use update::feed::{self, VERSION};
 
 const PATH: &str = "/fleet/updates";
 
+fn supervisor(status: &Value, version: &str, online: bool) -> Html {
+    html! {
+        @if !online {small{"离线 · 监督程序版本待核实"}}
+        @else if status.is_null() {small{"未启用更新监督"}}
+        @else if let Some(v) = status["supervisor"].as_str() {
+            @if status["compatibility"] == true {
+                small.warn{"兼容启动 · 内层监督程序 "(v)" · 旧入口仍在运行，尚未完成迁移。请核对服务归属和安装目录权限。"}
+            } @else if v == version {
+                small{"监督程序 "(v)" · 版本一致"}
+            } @else {
+                small.warn{"监督程序 "(v)" · 版本不一致，请复查服务和更新记录"}
+            }
+        } @else {small{"旧版未报告监督程序版本，更新后复查"}}
+    }
+}
+
 pub(crate) fn notice(nodes: &[&Value]) -> Html {
     let catalog = feed::cached().ok();
     let count = nodes
@@ -79,6 +95,8 @@ fn render(data: &Value) -> Result<Html> {
             }
             h2{"管理中心"}
             div.row{b{(text(center,"name"))" · "(VERSION)}span{(update::platform())}}
+            (supervisor(&status, VERSION, true))
+            p{"手动和定时安装会在所选主机上同步切换监督程序与主程序。首次迁移可能额外重启一次服务。"}
             p.warn{"重启会暂时中断所有主机的管理入口，之后需重新登录。保留 SSH 或服务商救援入口。自动备份管理配置和身份，启动失败尝试恢复原程序。不会还原业务数据。"}
             @if let Ok(c)=&cat{
                 @match rollout::eligible(center,c){
@@ -98,7 +116,7 @@ fn render(data: &Value) -> Result<Html> {
                         (identity(data))
                         input type="hidden" name="ids" value=(text(center,"id"));
                         input type="hidden" name="previous" value=(previous);
-                        p{"目标为 "(if previous==0{"初始安装版".into()}else{format!("上一版 · 序号 {previous}")})"。回退会关闭定时更新。"}
+                        p{"目标为 "(if previous==0{"初始安装版".into()}else{format!("上一版 · 序号 {previous}")})"。监督程序和主程序一起回退，定时更新会关闭。旧版可能不显示监督程序版本。"}
                         (confirm("已核对旧版兼容当前数据，允许管理中断"))
                         button.control name="op" value="rollback" disabled[busy]{"回退并重启"}
                     }
@@ -115,7 +133,8 @@ fn render(data: &Value) -> Result<Html> {
                         @let state=match &cat{Ok(c)=>rollout::eligible(n,c).map(|_|"可更新".to_owned()).unwrap_or_else(|e|e.to_string()),Err(_)=>if n["online"]==true{"等待检查".into()}else{"离线".into()}};
                         label.update-host{
                             input type="checkbox" name="ids" value=(text(n,"id")) disabled[state!="可更新" || busy];
-                            span{b{(text(n,"name"))}small{(text(&n["info"],"platform"))" · "(grant(n))" · "(text(n,"id").chars().take(10).collect::<String>())}}
+                            span{b{(text(n,"name"))}small{(text(&n["info"],"platform"))" · "(grant(n))" · "(text(n,"id").chars().take(10).collect::<String>())}
+                                (supervisor(&n["info"]["update"],text(&n["info"],"version"),n["online"]==true))}
                             span{(text(&n["info"],"version"))}span{(state)}
                         }
                     }

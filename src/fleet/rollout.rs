@@ -137,13 +137,26 @@ pub(super) async fn wait_for_agent(
             let status = &info["update"];
             ensure!(
                 status["result"] != "rolled_back",
-                "试启动失败，已重连原程序"
+                "试启动失败，已重连原程序。请核对目标机服务日志、监督程序迁移权限和安装目录"
             );
             if status["trial"] == 0 && status["result"] == "connected" {
                 ensure!(
                     status["current"] == serial && version.is_none_or(|v| info["version"] == v),
                     "运行版本不匹配"
                 );
+                if serial >= update::supervisor::PAIRED_SINCE && version.is_some() {
+                    ensure!(
+                        status["compatibility"] != true
+                            || !info["platform"]
+                                .as_str()
+                                .is_some_and(|v| v.starts_with("linux-")),
+                        "仍在使用旧启动入口，请核对监督程序迁移权限，已暂停批次"
+                    );
+                    ensure!(
+                        status["supervisor"].is_string() && status["supervisor"] == info["version"],
+                        "监督程序版本未确认，已暂停批次"
+                    );
+                }
                 return Ok(());
             }
         }
