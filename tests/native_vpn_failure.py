@@ -5,11 +5,17 @@ from pathlib import Path
 import subprocess
 import sys
 
-assert os.environ.get("PERCH_DISPOSABLE_VM") == "1" and os.getuid() == 0
-assert subprocess.check_output(["systemd-detect-virt"]).strip() == b"qemu"
+if (
+    not __debug__
+    or os.environ.get("PERCH_DISPOSABLE_VM") != "1"
+    or os.getuid() != 0
+    or subprocess.check_output(["systemd-detect-virt"]).strip() != b"qemu"
+):
+    raise SystemExit("Requires a disposable QEMU guest and Python assertions")
 root = Path("/var/lib/perch-aerop31")
 unit = Path("/etc/systemd/system/perch-aerop31.service")
-assert not root.exists() and not unit.exists()
+if root.exists() or unit.exists():
+    raise SystemExit("Existing gateway")
 # Point at this interpreter instead of the gateway. It rejects --aerop31-native
 # before listening, exercising a real service failure without any credentials.
 result = subprocess.run(

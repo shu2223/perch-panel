@@ -11,6 +11,7 @@ import subprocess
 import socket
 import select
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 
@@ -150,6 +151,10 @@ def exercise(center, agent):
             "After=network.target",
             "Wants=network-online.target\nAfter=network-online.target",
         )
+        legacy = "".join(
+            line for line in legacy.splitlines(keepends=True)
+            if not line.startswith(("ExecStartPre=", "TimeoutStartSec="))
+        )
         assert current != legacy
         unit.write_text(legacy + "# external change\n")
         change("start", 409)
@@ -167,6 +172,22 @@ def exercise(center, agent):
     if os.getenv("PERCH_VM_PENDING_NETWORK"):
         assert unit.read_text() == current
         print("LEGACY-UNIT-PASS", flush=True)
+        # Simulate boot with a late egress route. Only block the test destination.
+        subprocess.run(["systemctl", "stop", UNIT], check=True)
+        rule = ["priority", "71", "to", "1.1.1.1/32", "unreachable"]
+        subprocess.run(["ip", "-4", "rule", "add", *rule], check=True)
+        try:
+            assert subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"],
+                                  capture_output=True).returncode != 0
+            subprocess.run(["systemctl", "start", "--no-block", UNIT], check=True)
+            time.sleep(20)
+            assert subprocess.check_output(
+                ["systemctl", "show", "-p", "SubState", "--value", UNIT]
+            ).strip() == b"start-pre"
+        finally:
+            subprocess.run(["ip", "-4", "rule", "del", *rule], check=True)
+        until(lambda: "网关已就绪" in request().decode(), 40)
+        print("LATE-ROUTE-PASS", flush=True)
     assert data == change("download", 200)
     change("stop")
     request(PATH + "/delete", f"id={node}&confirm=yes", 303)
@@ -177,8 +198,16 @@ def exercise(center, agent):
 
 
 if __name__ == "__main__":
-    assert os.environ.get("PERCH_DISPOSABLE_VM") == "1" and os.getuid() == 0
-    assert not ROOT.exists() and not Path("/var/run/docker.sock").exists()
+    if (
+        not __debug__
+        or os.environ.get("PERCH_DISPOSABLE_VM") != "1"
+        or os.getuid() != 0
+        or ROOT.exists()
+        or Path("/var/run/docker.sock").exists()
+        or (os.getenv("PERCH_VM_PENDING_NETWORK")
+            and subprocess.check_output(["systemd-detect-virt"]).strip() != b"qemu")
+    ):
+        raise SystemExit("Requires a clean disposable VM and Python assertions")
     with tempfile.TemporaryDirectory() as temp:
         center, agent = [Node(Path(temp), n) for n in ("center", "agent")]
         agent.env["PERCH_AGENT_SYSTEM"] = "1"

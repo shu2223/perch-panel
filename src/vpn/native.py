@@ -24,7 +24,12 @@ TUN = Path("/dev/net/tun")
 FILES = ("p3.toml", "ca.der", "cert.der", "secret.key")
 CONFLICT = "检测到同名服务、文件或外部修改，已停止操作。请核对 perch-aerop31.service 和 /var/lib/perch-aerop31。"
 BUSY = "发现 ap31、隧道路由或未清理的转发状态。请检查其他 VPN、/run/aerop3_link_ap31 与 nftables，避免覆盖。"
-SERVICE = """[Unit]
+# This fixed command contains no user input. Route lookup is local and sends
+# no packets. The systemd deadline also protects retained older gateway binaries.
+ROUTE_WAIT = """TimeoutStartSec=30
+ExecStartPre=/bin/sh -c 'until ip -4 route get 1.1.1.1 >/dev/null 2>&1; do sleep 1; done'
+"""
+SERVICE = f"""[Unit]
 Description=Perch AeroP 3.1 VPN gateway
 After=network.target
 StartLimitIntervalSec=60
@@ -32,7 +37,7 @@ StartLimitBurst=4
 
 [Service]
 Type=exec
-WorkingDirectory=/var/lib/perch-aerop31
+{ROUTE_WAIT}WorkingDirectory=/var/lib/perch-aerop31
 ExecStart=/var/lib/perch-aerop31/gateway --aerop31-native
 Restart=on-failure
 RestartSec=5
@@ -55,7 +60,7 @@ WantedBy=multi-user.target
 
 
 # Keep the exact 0.28.0/1 template manageable without trusting arbitrary edits.
-LEGACY_SERVICE = SERVICE.replace(
+LEGACY_SERVICE = SERVICE.replace(ROUTE_WAIT, "").replace(
     "After=network.target",
     "Wants=network-online.target\nAfter=network-online.target",
 )
@@ -99,7 +104,7 @@ def inspect_unit():
     result = system(
         "show",
         NAME,
-        "--property=LoadState,FragmentPath,DropInPaths,ActiveState,MainPID,UnitFileState,Result",
+        "--property=LoadState,FragmentPath,DropInPaths,ActiveState,MainPID,UnitFileState,Result,NeedDaemonReload",
     )
     return dict(row.split("=", 1) for row in result.stdout.splitlines() if "=" in row)
 
@@ -326,9 +331,11 @@ def refresh_unit():
         raise Refused("systemd 未能重载服务文件，请检查 systemctl daemon-reload 和系统日志。") from exc
 
 
-def update_stopped_unit():
+def update_stopped_unit(info):
     # Only an explicit start/restart may update an unmodified legacy unit.
     if UNIT.read_text() != LEGACY_SERVICE:
+        if info.get("NeedDaemonReload") == "yes":
+            refresh_unit()
         return
     with tempfile.TemporaryDirectory(dir=UNIT.parent, prefix=".perch-vpn-") as tmp:
         candidate = Path(tmp) / NAME
@@ -357,6 +364,8 @@ def activate():
             "systemd 启动等待超过 40 秒，请用 systemctl list-jobs 检查排队的服务和网络依赖。"
         ) from exc
     except Refused as exc:
+        if command("ip", "-4", "route", "get", "1.1.1.1", check=False).returncode:
+            raise Refused("网关启动时未找到 IPv4 出口，请检查默认路由和网卡地址。") from exc
         raise Refused("systemd 无法启动网关，请检查 journalctl -u " + NAME + "。") from exc
 
     # RestartSec=5. Allow transient failures to recover without submitting
@@ -386,7 +395,7 @@ def activate():
 
 
 def start(new=False):
-    meta, _ = owned()
+    meta, info = owned()
     verify_files()
     require(not requirements(), "请核对系统网络工具 ip、nft 后重试。")
     available(meta["port"])
@@ -394,7 +403,9 @@ def start(new=False):
         # deploy() owns cleanup, including failures before activation.
         activate()
         return
-    update_stopped_unit()
+    update_stopped_unit(info)
+    _, info = owned()
+    require(info.get("NeedDaemonReload") != "yes", "服务文件未生效，请检查 systemctl daemon-reload。")
     try:
         activate()
     except Exception as exc:

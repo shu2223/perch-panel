@@ -57,16 +57,9 @@ pub(crate) async fn serve(native: bool) -> Result<()> {
     }
     // Resolve the local egress interface by route lookup, without sending traffic.
     let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    // On boot the default route can appear after network.target. Retry the
-    // local lookup without waiting for unrelated interfaces or sending packets.
-    let mut retries = if native { 30 } else { 0 };
-    while let Err(err) = probe.connect((Ipv4Addr::new(1, 1, 1, 1), 53)) {
-        if retries == 0 {
-            return Err(err).context("missing IPv4 uplink");
-        }
-        retries -= 1;
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
+    probe
+        .connect((Ipv4Addr::new(1, 1, 1, 1), 53))
+        .context("missing IPv4 uplink")?;
     let std::net::SocketAddr::V4(local) = probe.local_addr()? else {
         anyhow::bail!("missing IPv4 address")
     };
