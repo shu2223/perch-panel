@@ -335,6 +335,8 @@ async fn handle(app: &App, f: &Fleet, req: Request) -> Result<Response> {
                         @if path == crate::vpn::PATH {
                             @let values:Params = form_urlencoded::parse(fields.as_bytes()).into_owned().collect();
                             @match values.get("op").map(String::as_str) {
+                                Some("deploy") if values.get("backend").map(String::as_str)==Some("native") => p.warn{"原生部署 AeroP 3.1 · " (values.get("host").map_or("",String::as_str)) ":" (values.get("port").map_or("",String::as_str)) " · " (values.get("mode").map_or("full",String::as_str)) " · 路由 " (values.get("routes").map_or("",String::as_str)) " · DNS " (values.get("dns").map_or("",String::as_str)) "。将按需通过 APT 安装 iproute2 和 nftables，创建 systemd 自启服务，监听 TCP 和 UDP，连接期间调整主机转发及 NAT。停用可断开连接，移除后依赖保留。请核对防火墙与云安全组。"},
+                                Some("restart") => p{"重启节点会中断现有连接，保留密钥。"},
                                 Some("deploy") => p{"部署 AeroP 3.1 VPN 网关，导入地址 " code{(values.get("host").map_or("",String::as_str))":"(values.get("port").map_or("",String::as_str))}"。客户端模式 "(values.get("mode").map_or("full",String::as_str))" · 网段 "(values.get("routes").map_or("",String::as_str))" · DNS "(values.get("dns").map_or("1.1.1.1",String::as_str))"。向全部 IPv4 网卡发布该端口的 TCP 和 UDP，容器需要 /dev/net/tun 和 NET_ADMIN，在容器内启用转发与 NAT。持有配置的人可使用该主机的出口。"},
                                 Some("download") => p{"下载此主机的客户端配置 ZIP，包含客户端私钥。请仅在可信设备保存。"},
                                 Some("reveal") => p{"显示此主机的导入二维码和链接，包含客户端私钥。请确保周围没有旁观者。"},

@@ -1,5 +1,6 @@
 //! One AeroP 3.1 endpoint per host. Status never contains the import secret.
 mod docker;
+mod native;
 mod pair;
 mod qr;
 #[cfg(target_os = "linux")]
@@ -37,6 +38,8 @@ pub(crate) fn routes() -> Router<App> {
 
 #[derive(Clone)]
 struct NodeInfo {
+    native: bool,
+    failed: bool,
     id: String,
     host: String,
     port: u16,
@@ -94,6 +97,12 @@ async fn current(app: &App) -> Result<Option<NodeInfo>, String> {
     if let Some(sim) = &app.node.simulation {
         return Ok(sim.lock().unwrap().1.as_ref().map(|p| p.info.clone()));
     }
+    if native::exists() {
+        if !native::allowed(app) {
+            return Err(native::DENIED.into());
+        }
+        return native::current().await.map(Some);
+    }
     docker::inspect(&Engine::connect().await?).await
 }
 async fn show(State(app): State<App>) -> Response {
@@ -101,33 +110,44 @@ async fn show(State(app): State<App>) -> Response {
         return view::failure(
             &app,
             StatusCode::FORBIDDEN,
-            "当前为只读授权。部署和查看节点凭据需要标准或更高权限，并允许管理目标机 Docker。",
+            "当前为只读授权。原生节点需要完全管理权限，Docker 节点需要标准或更高权限及 Docker 访问权。",
         );
     }
-    match current(&app).await {
-        Err(e) => view::failure(&app, StatusCode::SERVICE_UNAVAILABLE, &e),
-        Ok(Some(node)) => view::status(&app, &node),
-        Ok(None) => {
-            let host = if app.demo() {
-                "192.0.2.25".into()
-            } else {
-                tokio::task::spawn_blocking(candidate)
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default()
-            };
-            let used = crate::ops::occupied_ports(&app).await;
-            let port = (DEFAULT_PORT..=65535).find(|p| !used.contains(p));
-            view::setup(&app, &host, port)
-        }
+    let docker_error = match current(&app).await {
+        Ok(Some(node)) => return view::status(&app, &node),
+        Err(e) if native::exists() => return view::failure(&app, StatusCode::CONFLICT, &e),
+        Err(e) => Some(e),
+        Ok(None) => None,
+    };
+    let check = native::check(&app, docker_error.as_deref()).await;
+    {
+        let host = if app.demo() {
+            "192.0.2.25".into()
+        } else {
+            tokio::task::spawn_blocking(candidate)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        let used = crate::ops::occupied_ports(&app).await;
+        let port = (DEFAULT_PORT..=65535).find(|p| !used.contains(p));
+        view::setup(&app, &host, port, &check, docker_error.as_deref())
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Backend {
+    Native,
+    Docker,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, tag = "op", rename_all = "lowercase")]
 enum Request {
     Deploy {
+        backend: Option<Backend>,
         host: String,
         port: String,
         mode: Option<String>,
@@ -135,6 +155,9 @@ enum Request {
         dns: Option<String>,
     },
     Start {
+        id: String,
+    },
+    Restart {
         id: String,
     },
     Stop {
@@ -172,12 +195,17 @@ async fn change(
     }
     match req {
         Request::Deploy {
+            backend,
             host,
             port,
             mode,
             routes,
             dns,
         } => {
+            let native = matches!(backend, Some(Backend::Native));
+            if native && !native::allowed(&app) {
+                return view::failure(&app, StatusCode::FORBIDDEN, native::DENIED);
+            }
             let host = host.trim().to_ascii_lowercase();
             let Ok(port) = port.parse::<u16>() else {
                 return view::failure(&app, StatusCode::BAD_REQUEST, "端口须为 1024–65535。");
@@ -204,7 +232,7 @@ async fn change(
                 return view::failure(
                     &app,
                     StatusCode::BAD_REQUEST,
-                    "无法生成 P3.1 配对。请检查 DNS 和 CIDR 是否为公网地址、避开网关地址，并确认私有临时目录可用。未创建容器。",
+                    "无法生成 P3.1 配对。请检查 DNS 和 CIDR 是否为公网地址、避开网关地址，并确认私有临时目录可用。未创建节点。",
                 );
             };
             let target = app.clone();
@@ -227,6 +255,8 @@ async fn change(
                     job.attach(&id);
                     demo.1 = Some(Preview {
                         info: NodeInfo {
+                            native,
+                            failed: false,
                             id,
                             host,
                             port,
@@ -241,10 +271,24 @@ async fn change(
                     });
                     return Ok("仅模拟部署。未拉取镜像、占用端口或提供真实隧道。".into());
                 }
+                if native::exists() {
+                    return Err(CHANGED.into());
+                }
+                if native {
+                    let _lock = target.node.writes.lock().await;
+                    match current(&target).await {
+                        Ok(None) => (),
+                        Err(e) if e == crate::engine::MISSING => (),
+                        Ok(Some(_)) => return Err(CHANGED.into()),
+                        Err(e) => return Err(e),
+                    }
+                    return native::deploy(&host, port, pair, &job).await;
+                }
                 docker::deploy(&target, &Engine::connect().await?, &host, port, pair, &job).await
             })
         }
         Request::Start { id } => operate(&app, &id, Operation::Start).await,
+        Request::Restart { id } => operate(&app, &id, Operation::Restart).await,
         Request::Stop { id } => operate(&app, &id, Operation::Stop).await,
         Request::Reveal { id, host } => export(&app, &id, host, false).await,
         Request::Download { id, host } => export(&app, &id, host, true).await,
@@ -284,6 +328,7 @@ async fn remove(State(app): State<App>, Form(form): Form<Removal>) -> Response {
 enum Operation {
     Start,
     Stop,
+    Restart,
     Remove,
     Export {
         host: Option<Ipv4Addr>,
@@ -295,6 +340,7 @@ async fn operate(app: &App, id: &str, op: Operation) -> Response {
     let label = match op {
         Operation::Start => "启动",
         Operation::Stop => "停用",
+        Operation::Restart => "重启",
         Operation::Remove => "移除",
         Operation::Export { download: true, .. } => "下载客户端配置",
         Operation::Export { .. } => "查看配对二维码",
@@ -326,11 +372,15 @@ async fn run(app: &App, id: &str, op: Operation) -> Result<Option<Bundle>, Strin
         .node
         .writes
         .try_lock()
-        .map_err(|_| "有容器操作正在执行，请稍后复查。")?;
+        .map_err(|_| "有主机操作正在执行，请稍后复查。")?;
     let node = current(app).await?.filter(|n| n.id == id).ok_or(CHANGED)?;
     let allowed = match op {
         Operation::Start => matches!(node.state, Status::EXITED | Status::STOPPED),
-        Operation::Stop => matches!(node.state, Status::RUNNING | Status::RESTARTING),
+        Operation::Restart => node.state == Status::RUNNING,
+        Operation::Stop => {
+            matches!(node.state, Status::RUNNING | Status::RESTARTING)
+                || (node.native && node.restart_expected)
+        }
         Operation::Remove => node.stopped(),
         Operation::Export { .. } => node.ready(),
     };
@@ -341,7 +391,7 @@ async fn run(app: &App, id: &str, op: Operation) -> Result<Option<Bundle>, Strin
         let mut demo = sim.lock().unwrap();
         let p = demo.1.as_mut().filter(|p| p.info.id == id).ok_or(CHANGED)?;
         match op {
-            Operation::Start => {
+            Operation::Start | Operation::Restart => {
                 p.info.state = Status::RUNNING;
                 None
             }
@@ -355,11 +405,20 @@ async fn run(app: &App, id: &str, op: Operation) -> Result<Option<Bundle>, Strin
             }
             Operation::Export { .. } => Some(p.client.clone()),
         }
+    } else if node.native {
+        if !native::allowed(app) {
+            return Err(native::DENIED.into());
+        }
+        native::operate(id, op).await?
     } else {
         let engine = Engine::connect().await?;
         match op {
             Operation::Start => {
                 engine.act(id, Action::Start).await?;
+                None
+            }
+            Operation::Restart => {
+                engine.act(id, Action::Restart).await?;
                 None
             }
             Operation::Stop => {

@@ -109,7 +109,13 @@ impl Call {
         }
         if self.writing() {
             ensure!(level >= Level::Standard, "只读授权");
-            if p.starts_with("/system/maintenance")
+            let native_vpn = p == crate::vpn::PATH
+                && self.form.as_ref().is_some_and(|form| {
+                    form_urlencoded::parse(form.as_bytes())
+                        .any(|(k, v)| k == "backend" && v == "native")
+                });
+            if native_vpn
+                || p.starts_with("/system/maintenance")
                 || p.starts_with("/system/processes")
                 || p == "/backups/trim"
                 || p == "/backups"

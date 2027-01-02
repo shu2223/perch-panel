@@ -30,15 +30,22 @@ fn details() -> Markup {
     html! {
         details.explain {
             summary{"查看部署参数与恢复方法"}
-            p{"容器 " code{(NAME)}" · Docker 桥接网络 · 默认重启策略 unless-stopped。网关只在客户端认证后启用隧道与 nftables 转发。"}
+            p{"原生模式使用 systemd 管理服务。身份保存在 /var/lib/perch-aerop31。停用会关闭自启，重新启动节点会恢复自启。"}
+            p{"Docker 模式使用容器 " code{(NAME)}" · Docker 桥接网络 · 默认重启策略 unless-stopped。网关只在客户端认证后启用隧道与 nftables 转发。"}
             p{"P3.1 用户态 · 双向 TLS 1.3 · MTU 上限 1400 · 自动换钥。请避开 10.83.0.0/31 和 fd83::/127 的网段冲突。"}
-            p{"网络工具镜像 "(docker::REPO)" " code{(docker::DIGEST)}}
+            p{"Docker 网络工具镜像 "(docker::REPO)" " code{(docker::DIGEST)}}
             p{"临时停用可保留配置。换端口或密钥需停用、移除再部署，旧配置随之失效。云安全组规则需自行收回。"}
         }
     }
 }
 
-pub(super) fn setup(app: &App, host: &str, port: Option<u16>) -> Response {
+pub(super) fn setup(
+    app: &App,
+    host: &str,
+    port: Option<u16>,
+    check: &Result<String, String>,
+    docker_error: Option<&str>,
+) -> Response {
     page(
         app,
         StatusCode::OK,
@@ -48,6 +55,15 @@ pub(super) fn setup(app: &App, host: &str, port: Option<u16>) -> Response {
             p.field-note{"每台主机一个网关，只允许一对身份。Aero 手机客户端尚未适配此二维码。"}
             (app.node.jobs.summary())
             form.stack method="post" action=(PATH){
+                fieldset.vpn-policy{
+                    legend{"部署方式"}
+                    label.tick{input type="radio" name="backend" value="native" checked[check.is_ok()] disabled[check.is_err()]; "原生部署 · systemd" @if check.is_ok(){"（推荐）"}}
+                    @match check { Ok(msg)=>p.field-note{(msg)}, Err(msg)=>p.warn{(msg)} }
+                    label.tick{input type="radio" name="backend" value="docker" checked[check.is_err() && docker_error.is_none()] disabled[docker_error.is_some()]; "Docker 容器"}
+                    @if let Some(error)=docker_error {
+                        p.field-note{ @if error==crate::engine::MISSING {"未检测到 Docker。原生部署无需安装 Docker。"} @else {(error)} }
+                    } @else { p.field-note{"通过桥接网络映射端口。容器需要 TUN、NET_ADMIN，Docker 管理员能读取节点私钥。"} }
+                }
                 div.vpn-fields{
                     label{"网关公网 IPv4" input required name="host" value=(host) placeholder="服务器公网地址" maxlength="15";}
                     label{"端口" input required name="port" type="number" min="1024" max="65535" value=[port];}
@@ -72,8 +88,8 @@ pub(super) fn setup(app: &App, host: &str, port: Option<u16>) -> Response {
                     label{"DNS 服务器" input required name="dns" value="1.1.1.1" maxlength="170";}
                     p.field-note{"沿用 AeroP 默认 DNS，可改为 1–4 个公网 IP。客户端 TCP 和 UDP 需从同一公网 IPv4 接入。"}
                 }
-                div.warn{span{"所有 IPv4 网卡将公开所选 TCP 和 UDP 端口。容器使用 TUN 和 NET_ADMIN，在独立网络中配置转发和 NAT。Docker 管理员能读取两端私钥。请核对云安全组，持有客户端配置的人可使用你的出口。"}}
-                div.buttons{button.primary name="op" value="deploy"{"一键部署节点"}a.control href="/system/network"{"取消"}}
+                div.warn{span{"请放行所选端口的 TCP 和 UDP。Docker 会发布到全部 IPv4 网卡。原生模式以 root 在默认出口地址监听，公网地址用于客户端连接。原生部署会按需安装依赖、启用开机自启，并在连接期间调整主机转发和 NAT。与其他 VPN、容器或防火墙共用主机可能互相影响。请核对云安全组，持有客户端配置的人可使用你的出口。"}}
+                div.buttons{button.primary name="op" value="deploy" disabled[check.is_err() && docker_error.is_some()]{"一键部署节点"}a.control href="/system/network"{"取消"}}
             }
             (details())
         },
@@ -90,15 +106,33 @@ pub(super) fn status(app: &App, n: &NodeInfo) -> Response {
             h1{"AeroP 3.1 节点"}
             div.row{
                 strong{(&n.host)":"(n.port)}
-                span.status.caution[!n.ready()]{i{}(if n.stopped(){"已停止"}else if !n.ready(){"需要检查"}else if n.connected{"隧道已建立"}else{"等待客户端连接"})}
+                span.status.caution[!n.ready()]{i{}(if n.failed{"服务失败"}else if n.stopped(){"已停止"}else if !n.ready(){"需要检查"}else if n.connected{"已检测到客户端隧道"}else{"等待客户端连接"})}
             }
+            @if n.native {
+                p.muted{"原生部署 · systemd · perch-aerop31.service · " (if n.ready(){"网关已就绪"}else{"网关未就绪"})}
+                p.field-note{"开机自启 · " (if n.restart_expected{"已启用"}else{"已关闭"})}
+                @if n.stopped() && n.restart_expected {
+                    p.warn{"当前未运行，重启主机后仍可能自动启动。"}
+                    form.buttons method="post" action=(PATH){(hidden(n))button.control name="op" value="stop"{"停用并关闭自启"}}
+                }
+                @if !n.stopped() && !n.restart_expected {p.warn{"开机自启未启用，请检查 systemd 服务。"}}
+                @if !n.ready() && (!n.stopped() || n.failed){p{"检查日志 " code{"journalctl -u perch-aerop31.service -n 40"} "。请先处理端口、设备或转发冲突，再启动。"}}
+            } @else {
             p.muted{"Docker · "(n.state)" · 0.0.0.0:"(n.port)" · TCP + UDP 映射 "(if n.published && !n.stopped(){"正常"}else{"未确认"})}
             @if !n.restart_expected {
                 p.warn{"重启策略与默认值不符，请在 Docker 中核对。停用后仍需复查节点是否自动重启。"}
             }
+            }
+            p.field-note{"客户端联网 · 未验证。连接后在客户端检查域名解析、HTTPS 和出口 IPv4。全局模式应与 VPS 出口一致，分流请分别测试命中和未命中的地址。"}
             @if n.ready(){
+                details.explain{
+                    summary{"在客户端验证实际出口"}
+                    p{"全局模式连接后，在客户端 PowerShell 中运行以下检查。它会向 ipify 查询公网 IPv4，不会上传节点配置。"}
+                    code{("$exitIP = (curl.exe -4 -fsS --noproxy '*' --max-time 12 https://api.ipify.org); ") ("if ($LASTEXITCODE -ne 0) { 'DNS 或 HTTPS 检查失败' } elseif ($exitIP -eq '") (&n.host) ("') { '出口匹配' } else { \"出口为 $exitIP，请与 VPS 出口核对\" }")}
+                    p{"入口与出口不同或启用分流时，单次地址查询不能证明全部流量走向。检查结果仅显示在客户端。"}
+                }
                 @if app.demo(){p{"仅模拟运行。配置用于演示，不能联网。"}}
-                @else if n.connected{p{"最近一次检查已发现隧道设备和转发规则。请在客户端复查 DNS 和公网出口 IP。"}}
+                @else if n.connected{p{"最近一次检查发现隧道设备和转发规则，双向通信仍需客户端确认。请复查 DNS 和公网出口 IP。"}}
                 @else{p{"网关已启动。认证成功后才会创建隧道。请先下载配置，核对安全组已放行 TCP 和 UDP。"}}
                 form.stack method="post" action=(PATH){
                     (hidden(n))
@@ -114,19 +148,19 @@ pub(super) fn status(app: &App, n: &NodeInfo) -> Response {
                     }
                 }
             } @else if !n.stopped(){
-                p.warn{"网关或端口映射未就绪，已暂停导出。刚启动请稍后刷新，仍失败请核查 TUN、nftables、日志及端口冲突。"}
+                p.warn{"网关或监听端口未就绪，已暂停导出。刚启动请稍后刷新，仍失败请核查 TUN、nftables、日志及端口冲突。"}
             }
-            @if !app.demo(){
+            @if !app.demo() && !n.native{
                 p{a.back href=(format!("/docker/c/{}",n.id)){"查看容器与日志"(ui::icon("right"))}}
             }
             @if n.stopped(){
                 @if matches!(n.state,Status::EXITED|Status::STOPPED){
-                    p{"启动后将重新向全部 IPv4 网卡发布上述端口，原有配置继续有效。"}
+                    p{"启动后将重新监听上述端口，原有配置继续有效。原生服务会启用开机自启，Docker 会发布到全部 IPv4 网卡。"}
                     form.buttons method="post" action=(PATH){(hidden(n))button.primary name="op" value="start"{"启动节点"}}
                 }
                 details.explain{
                     summary{"移除节点并作废配置"}
-                    p.warn{"移除后无法恢复原密钥。重新部署需重新配对。镜像和云安全组规则会保留。远程移除需要完全管理授权。"}
+                    p.warn{"移除后无法恢复原密钥。重新部署需重新配对。已安装的依赖、镜像和云安全组规则会保留。远程移除需要完全管理授权。"}
                     form.stack method="post" action=(DELETE){
                         (hidden(n))
                         label.tick{input type="checkbox" required name="confirm" value="yes";"确认移除这台主机的节点"}
@@ -136,8 +170,9 @@ pub(super) fn status(app: &App, n: &NodeInfo) -> Response {
             } @else if matches!(n.state,Status::RUNNING|Status::RESTARTING){
                 form.buttons method="post" action=(PATH){
                     (hidden(n))
+                    button.control name="op" value="restart"{"重启节点"}
                     button.control name="op" value="stop"{"停用节点"}
-                    span.muted{"会中断连接，保留密钥和端口设置。"}
+                    span.muted{"会中断连接，保留密钥和端口设置。原生网关重启失败时可能保持停用。"}
                 }
             }
             @if !n.ready(){p{a.control href=(PATH){"刷新状态"}}}

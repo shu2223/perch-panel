@@ -163,6 +163,8 @@ fn parse(info: ContainerInspectResponse) -> Option<NodeInfo> {
         .and_then(|n| n.ports)
         .is_some_and(|p| p == bindings(port));
     Some(NodeInfo {
+        native: false,
+        failed: false,
         id,
         host: host.to_owned(),
         port,
@@ -270,7 +272,10 @@ pub(super) async fn deploy(
         .map_err(|_| "生成部署包失败。")??;
     engine.pull_image(REPO, DIGEST, job).await?;
     let _guard = app.node.writes.lock().await;
-    if app.node.ops.access.read_only() || inspect(engine).await?.is_some() {
+    if super::native::exists()
+        || app.node.ops.access.read_only()
+        || inspect(engine).await?.is_some()
+    {
         return Err(super::CHANGED.into());
     }
     job.step("创建独立网络容器，写入 P3.1 程序与独立身份");

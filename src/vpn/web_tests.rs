@@ -40,7 +40,9 @@ async fn aerop31_is_scoped_and_secrets_require_explicit_post() {
             StatusCode::BAD_REQUEST
         );
     }
-    let deploy = "host=9.8.7.6&port=19191&op=deploy";
+    assert!(setup.contains("value=\"native\" checked"));
+    assert!(setup.contains("value=\"docker\""));
+    let deploy = "host=9.8.7.6&port=19191&op=deploy&backend=native";
     assert_eq!(
         send(&app, url, Some(deploy), "null", "").await.status(),
         StatusCode::FORBIDDEN
@@ -59,7 +61,12 @@ async fn aerop31_is_scoped_and_secrets_require_explicit_post() {
     let state = get(url).await;
     assert!(!state.contains("aerop://3.1/") && state.contains("9.8.7.6:19191"));
     assert!(get(PATH).await.contains("一键部署节点"));
+    assert!(state.contains("原生部署") && state.contains("客户端联网") && state.contains("未验证"));
     let id = field(&state, "id");
+    assert_eq!(
+        post(url, &format!("op=restart&id={id}")).await.status(),
+        StatusCode::SEE_OTHER
+    );
     let reveal = format!("op=reveal&id={id}&host=9.8.7.6");
     let r = post(url, &reveal).await;
     assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
@@ -130,10 +137,39 @@ async fn aerop31_agent_grants_are_enforced() {
         execute(&app, Level::Standard, &call).await.unwrap().status,
         200
     );
+    call.form = Some("op=deploy&backend=native&host=9.8.7.6&port=19191".into());
+    assert!(execute(&app, Level::Standard, &call).await.is_err());
     call.form = Some("op=reveal&id=test&host=example.org".into());
     assert!(execute(&app, Level::Read, &call).await.is_err());
     call.path = format!("{PATH}/delete");
     call.form = Some("id=test&confirm=yes".into());
     assert!(execute(&app, Level::Standard, &call).await.is_err());
     assert_eq!(execute(&app, Level::Full, &call).await.unwrap().status, 409);
+}
+
+#[tokio::test]
+async fn gateway_setup_does_not_require_a_docker_socket() {
+    let app = panel(false);
+    let login = send(&app, "/login", Some(&format!("token={TOKEN}")), ORIGIN, "").await;
+    let cookie = login.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let page = send(&app, PATH, None, ORIGIN, cookie).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = body(page).await;
+    assert!(html.contains("原生部署") && html.contains("Docker") && html.contains("systemd"));
+    if !crate::access::root() {
+        let post = send(
+            &app,
+            PATH,
+            Some("op=deploy&backend=native&host=9.8.7.6&port=42000"),
+            ORIGIN,
+            cookie,
+        )
+        .await;
+        assert_eq!(post.status(), StatusCode::FORBIDDEN);
+    }
 }

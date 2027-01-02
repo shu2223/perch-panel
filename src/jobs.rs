@@ -184,8 +184,13 @@ where
         };
         node.jobs.remember(&node.records.jobs).await;
         let result = run(job.clone()).await;
+        let area = if label == crate::vpn::DEPLOY {
+            "AeroP 3.1"
+        } else {
+            "Docker"
+        };
         node.ops
-            .record(format!("Docker · {label} · {}", job.name), result.is_ok());
+            .record(format!("{area} · {label} · {}", job.name), result.is_ok());
         job.finish(result);
         node.jobs.remember(&node.records.jobs).await;
     });
@@ -264,7 +269,8 @@ async fn detail(State(app): State<App>, Path(id): Path<String>) -> Response {
             }
             p.muted{
                 @if state.interrupted{"任务执行期间面板曾中断，实际执行时间未知。"}@else{"已用 "(duration(elapsed))}
-                @if live{" · 每 3 秒刷新。可以关闭此页，稍后从 Docker 管理查看进度。"}
+                @if live && job.label == crate::vpn::DEPLOY {" · 每 3 秒刷新。关闭后，可从 VPN 节点或全部任务查看进度。"}
+                @else if live{" · 每 3 秒刷新。可以关闭此页，稍后从 Docker 管理查看进度。"}
             }
             ol.steps{
                 @for (i,(time,event)) in state.events.iter().enumerate(){
@@ -298,7 +304,7 @@ async fn detail(State(app): State<App>, Path(id): Path<String>) -> Response {
                     a.primary href=(format!("/docker/c/{container}")){"查看容器"}
                     a.control href=(format!("/docker/c/{container}?tab=logs")){"运行日志"}
                 }
-                a.control href="/docker"{"Docker 管理"}
+                @if job.label != crate::vpn::DEPLOY {a.control href="/docker"{"Docker 管理"}}
             }
         }
     }).into_response()
