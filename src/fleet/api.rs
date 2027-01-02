@@ -293,7 +293,7 @@ async fn process_from(app: &App, shared: &Shared, op: Op, source: &'static str) 
                     live.map(|l| m.level.min(l.level))
                 };
                 nodes.push(json!({"id":id,"name":m.name,"group":m.group,"tags":m.tags,"level":level,"policy":m.level,
-        "online":local||db.active(id),"pending":m.pending,"center":local,"info":info,"candidate":m.endpoint.is_some() && info["armed"]==true && level==Some(Level::Full),"synchronized":leadership::ready(&db,id),"following":leadership::follows(&db,id)}));
+        "tunnel":m.installation.as_deref().is_some_and(tunnel::exists), "online":local||db.active(id),"pending":m.pending,"center":local,"info":info,"candidate":m.endpoint.is_some() && info["armed"]==true && level==Some(Level::Full),"synchronized":leadership::ready(&db,id),"following":leadership::follows(&db,id)}));
             }
             let unauthorized: Vec<_> = db
                 .unauthorized
@@ -384,6 +384,7 @@ async fn process_from(app: &App, shared: &Shared, op: Op, source: &'static str) 
                             },
                         );
                         return Ok(serde_json::to_value(Invitation {
+                            tunnel_port: None,
                             leader: s.leader.clone(),
                             epoch: s.epoch,
                             code,

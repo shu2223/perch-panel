@@ -20,6 +20,8 @@ pub(super) struct Endpoint {
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Invitation {
     pub leader: Endpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_port: Option<u16>,
     pub epoch: u64,
     pub code: String,
 }
@@ -72,6 +74,9 @@ pub(super) struct State {
     pub cert: String,
     pub tls_key: String,
     pub leader: Endpoint,
+    // The loopback route belongs to this node, never to the replicated leader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_port: Option<u16>,
     pub epoch: u64,
     pub pairing: Option<String>,
     pub permits: BTreeMap<String, Permit>,
@@ -281,6 +286,7 @@ pub(super) fn command(arg: &str) -> Result<()> {
             "中心身份、地址或任期不一致，请核对原中心"
         );
         db.change_logged(Some(json!({"stage":"repair","id":s.id})), |s| {
+            s.tunnel_port = None;
             s.pairing = Some(ticket.code);
             Ok(())
         })?;
@@ -303,6 +309,7 @@ pub(super) fn command(arg: &str) -> Result<()> {
             cert: String::new(),
         },
         epoch: 1,
+        tunnel_port: None,
         pairing: None,
         permits: BTreeMap::new(),
         directory: Directory::default(),
@@ -326,6 +333,8 @@ pub(super) fn command(arg: &str) -> Result<()> {
     } else if arg == "--fleet-join" {
         let ticket: Invitation = serde_json::from_str(input.trim())?;
         ensure!(ticket.code.len() == 64, "配对码无效");
+        ensure!(ticket.tunnel_port.is_none_or(|p| p >= 1024), "隧道端口无效");
+        state.tunnel_port = ticket.tunnel_port;
         state.leader = ticket.leader;
         state.epoch = ticket.epoch;
         state.pairing = Some(ticket.code);

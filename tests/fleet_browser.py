@@ -29,8 +29,7 @@ def check_ssh_form(page):
     assert "新服务器自己" in page.locator("main").inner_text()
     page.locator("#ssh input[name=host]").fill("192.0.2.7")
     page.locator("#pwd input").fill("test-only")
-    page.locator("#start").click()
-    page.locator("#fingerprint").wait_for()
+    page.locator("#fingerprint").wait_for(timeout=3500)
     assert set(requests[0]) == {"op", "host", "port"}
     assert page.locator("#fingerprint").inner_text() == "SHA256:first"
     page.locator("#host-key").select_option(index=1)
@@ -39,8 +38,7 @@ def check_ssh_form(page):
     page.locator("#ssh input[name=port]").fill("2222")
     assert not page.locator("#verify").is_visible()
     assert page.locator("#pwd input").input_value() == ""
-    page.locator("#start").click()
-    page.locator("#fingerprint").wait_for()
+    page.locator("#fingerprint").wait_for(timeout=3500)
     assert set(requests.pop()) == {"op", "host", "port"}
     page.locator("#host-key").select_option(index=1)
     page.locator("#pwd input").fill("test-only")

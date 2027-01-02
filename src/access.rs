@@ -119,6 +119,9 @@ fn render(app: &App, status: StatusCode, note: &str, grant: bool) -> Response {
                 p{"当前进程 · "(if root(){"Linux root（UID 0）"}else{"普通账户"})"。切换系统身份时面板会短暂中断，需要重新登录。"}
             }
             p{"仅影响管理中心本机。Agent 的授权上限单独管理。已执行的操作不会撤销，切换前请等待任务结束。"}
+            @if env::var_os("PERCH_FLEET_DIR").is_some_and(|dir| std::path::Path::new(&dir).join("tunnels").read_dir().is_ok_and(|mut entries| entries.next().is_some())) {
+                p.warn{"本中心有自动 SSH 隧道。切换 Linux 运行账号不会迁移隧道私钥，相关主机会离线。请先确保有独立 SSH 入口，按文档迁移隧道或保留原账号。"}
+            }
             @if !note.is_empty(){p.warn{(note)}}
             @if grant {
                 h3{"等待服务器管理员授权"}

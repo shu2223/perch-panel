@@ -270,6 +270,7 @@ mod update;
 pub(crate) use update::supervisor::enter_service;
 pub(crate) use web::add_form;
 pub(crate) use web::notice as update_notice;
+mod tunnel;
 mod wire;
 use crate::host::unix_seconds as now;
 use serde_json::{Value, json};
@@ -381,6 +382,7 @@ pub(crate) async fn serve(app: App) -> Result<()> {
             eprintln!("Perch 管理中心 · 本机网页端口 {}", app.port);
             let barrier = Arc::new(tokio::sync::Semaphore::new(PARALLEL as usize));
             let epoch = shared.lock().unwrap().state.epoch;
+            let local_tls = tls.local_addr()?;
             let routes =
                 crate::router_with(app.clone(), Some(Fleet(shared.clone(), barrier.clone())))
                     .layer(axum::middleware::from_fn_with_state(
@@ -400,6 +402,7 @@ pub(crate) async fn serve(app: App) -> Result<()> {
             tokio::select! {
                 r=axum::serve(listener,routes)=>r?,
                 _=maintenance=>bail!("更新调度意外退出"),
+                _=tunnel::supervise(shared.clone(),local_tls)=>app.gate.end_term(),
                 r=wire::listen(shared.clone(),tls)=>r?,
                 _=watch=>app.gate.end_term(),
                 r=&mut agent=>{r??;bail!("采集线程意外终止")}

@@ -79,26 +79,76 @@ def main(d):
         env.update(SSH_ASKPASS_REQUIRE="force", DISPLAY="perch",
                    SSH_ASKPASS=memory("#!/bin/sh\nexec /bin/cat "+password+"\n", 0o700))
         ssh += ["-oPreferredAuthentications=password", "-oPubkeyAuthentication=no"]
-    remote = d["launcher"]
-    if d["user"] != "root":
-        remote = "sudo -n -- " + remote
-    # Keep only a bounded prefix of diagnostics in memory. Never forward raw output.
-    reader, writer = os.pipe2(os.O_NONBLOCK)
-    with os.fdopen(reader, "rb") as errors:
-        with os.fdopen(writer, "wb") as sink:
-            run = subprocess.run(ssh + [host, remote], env=env, input=(d["payload"]+"\n").encode(),
-                                 stdout=subprocess.DEVNULL, stderr=sink, timeout=240)
-        diagnostic = errors.read(16384) or b""
-    if run.returncode == 255:
-        if b"Host key verification failed" in diagnostic or b"HOST IDENTIFICATION HAS CHANGED" in diagnostic:
-            sys.exit(11)
-        if b"no matching" in diagnostic:
-            sys.exit(17)
-        if b"Permission denied" in diagnostic or b"Load key " in diagnostic:
-            sys.exit(18)
-    if run.returncode == 1 and d["user"] != "root" and b"sudo:" in diagnostic:
-        sys.exit(19)
-    sys.exit(run.returncode if run.returncode in (0, 22, 23, 24, 25, 26, 27, 28, 255, 127) else 12)
+    def invoke(command, body, wait=240, capture=False):
+        if d["user"] != "root":
+            command = "sudo -n -- " + command
+        reader, writer = os.pipe2(os.O_NONBLOCK)
+        with os.fdopen(reader, "rb") as errors:
+            with os.fdopen(writer, "wb") as sink:
+                run = subprocess.run(ssh + [host, command], env=env, input=(body + "\n").encode(),
+                                     stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                     stderr=sink, timeout=wait)
+            diagnostic = errors.read(16384) or b""
+        if run.returncode == 255:
+            if b"Host key verification failed" in diagnostic or b"HOST IDENTIFICATION HAS CHANGED" in diagnostic:
+                sys.exit(11)
+            if b"no matching" in diagnostic:
+                sys.exit(17)
+            if b"Permission denied" in diagnostic or b"Load key " in diagnostic:
+                sys.exit(18)
+        if run.returncode == 1 and d["user"] != "root" and b"sudo:" in diagnostic:
+            sys.exit(19)
+        if run.returncode not in (0, 26):
+            sys.exit(run.returncode if run.returncode in (22,23,24,25,27,28,31,32,33,255,127) else 12)
+        return run
+
+    direct = invoke(d["launcher"], d["payload"])
+    # 26 is exclusively before the bootstrap exchange. Never retry authorization,
+    # host key, certificate, timeout or partially completed installation errors.
+    if direct.returncode != 26 or not d.get("tunnel"):
+        sys.exit(direct.returncode)
+
+    import base64
+    import pathlib
+    import zlib
+    job = d["job"]
+    root = pathlib.Path(d["tunnel"])
+    root.mkdir(mode=0o700, exist_ok=True)
+    folder = root / job
+    folder.mkdir(mode=0o700)
+    identity = folder / "identity"
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "perch",
+                    "-f", str(identity)], check=True, timeout=10, stdout=subprocess.DEVNULL)
+    key = " ".join(identity.with_suffix(".pub").read_text().split()[:2])
+    (folder / "known_hosts").write_text("perch-target " + public + "\n")
+    program = base64.b64encode(zlib.compress(d["provision"].encode())).decode()
+    command = "/usr/bin/python3 -I -c 'import base64,zlib;exec(zlib.decompress(base64.b64decode(\"" + program + "\")))'"
+    sent = False
+    try:
+        setup = invoke(command, json.dumps(dict(job=job, key=key)), 40, True)
+        number = int(setup.stdout.strip())
+        if not 1024 <= number <= 65535:
+            sys.exit(31)
+        config = dict(host=host, port=int(port), listen=number, algorithms=ALGORITHMS[algorithm])
+        tmp = folder / "pending"
+        tmp.write_text(json.dumps(config))
+        tmp.replace(folder / "route")
+        payload = json.loads(base64.b64decode(d["payload"]))
+        payload["address"] = "127.0.0.1:" + str(number)
+        payload["tunneled"] = True
+        sent = True
+        result = invoke(d["launcher"], base64.b64encode(json.dumps(payload).encode()).decode())
+        if result.returncode == 26:
+            sys.exit(34)
+    except (SystemExit, ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        # Do not remove a working channel on an ambiguous or post-pairing error.
+        if not sent or (not isinstance(exc, subprocess.TimeoutExpired) and getattr(exc, "code", 0) not in (25, 255, 28)):
+            try:
+                invoke(command, json.dumps(dict(job=job, undo=True)), 15)
+            except (SystemExit, subprocess.TimeoutExpired, OSError):
+                if getattr(exc,"code",0) not in (11,18,19,23,31,32,33):
+                    sys.exit(35)
+        raise
 
 
 if __name__ == "__main__":
@@ -106,5 +156,5 @@ if __name__ == "__main__":
         main(json.load(sys.stdin))
     except subprocess.TimeoutExpired:
         sys.exit(13)
-    except (ValueError, OSError, KeyError):
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError):
         sys.exit(14)

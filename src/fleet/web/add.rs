@@ -60,7 +60,7 @@ fn status(db: &Store, job: &str) -> Value {
             .permits
             .values()
             .any(|p| p.installation.as_deref() == Some(job) && !p.claimed);
-        return json!({"state":if connecting {"connecting"}else{"installing"}});
+        return json!({"state":if !connecting {"installing"} else if tunnel::exists(job) {"tunneling"} else {"connecting"}});
     }
     if let Some((id, m)) = db
         .state
@@ -187,6 +187,12 @@ async fn handle(app: App, f: Fleet, input: Params) -> Result<Value> {
         },
         level()?,
     )?;
+    data["job"] = json!(job);
+    data["tunnel"] = json!(update::root()?.join("tunnels"));
+    data["provision"] = json!(include_str!("../../../deploy/enroll-tunnel.py").replace(
+        "\"__HOLD__\"",
+        &serde_json::to_string(include_str!("../../../deploy/tunnel-hold.py"))?
+    ));
     data["payload"] = json!(payload);
     data["launcher"] = json!(launcher());
     for k in ["user", "auth", "secret", "fingerprint"] {
@@ -252,7 +258,7 @@ async fn ssh(data: &Value) -> Result<String> {
         .write_all(&serde_json::to_vec(data)?)
         .await
         .context("连接助手启动失败")?;
-    let out = timeout(Duration::from_secs(265), child.wait_with_output())
+    let out = timeout(Duration::from_secs(400), child.wait_with_output())
         .await
         .context("安装超时，请先检查远端服务")??;
     match out.status.code() {
@@ -275,6 +281,19 @@ async fn ssh(data: &Value) -> Result<String> {
         Some(255) => bail!("SSH 连接失败或中断。请检查端口、sshd 日志和远端服务状态"),
         Some(13) => bail!("连接超时，请先检查目标机的 perch-agent 服务，避免重复安装"),
         Some(14) => bail!("中心需要 Linux、Python 3 和 openssh-client"),
+        Some(31) => {
+            bail!("无法创建受限隧道账号，请检查系统权限及 /var/lib/perch-tunnel，未覆盖原有配置")
+        }
+        Some(32) => bail!(
+            "SSH 未允许安全的回环转发，请核对 AllowStreamLocalForwarding 和 DisableForwarding。未更改 SSH 策略"
+        ),
+        Some(33) => bail!("目标已存在专用隧道密钥，请先检查原中心和 Agent 状态。未覆盖现有密钥"),
+        Some(34) => {
+            bail!("直连失败，私密隧道未接通。请检查 SSH 公钥登录、转发限制和中心服务，再重试")
+        }
+        Some(35) => bail!(
+            "隧道建立中断，无法核实目标机的公钥清理结果。请先检查 perch-agent 和 /var/lib/perch-tunnel/.ssh/authorized_keys 再重试"
+        ),
         Some(26) => bail!(
             "新服务器无法连接中心或建立 TLS，未发送配对授权。请从新服务器检查中心地址、端口和私密隧道"
         ),
@@ -306,10 +325,11 @@ pub(crate) fn form(address: &str, certificate: Option<&str>) -> Html {
     html! {
         div.row.title{h1{"添加主机"}a.control href="/fleet/servers"{"返回服务器"}}
         @if demo{div.warn{"演示预览 · 不要输入真实凭据。不会连接服务器或生成命令。"}}
-        p{"新主机需运行 Ubuntu、Python 3 和 systemd，能连接管理中心 " code{(address)} "。无需 Docker。"}
+        p{"新主机需运行 Ubuntu、Python 3 和 systemd，无需 Docker。中心接入地址 " code{(address)}}
+        p id="automatic-route"{"优先直连。无法连接时，中心会在目标机创建受限账号 perch-tunnel，用独立密钥维护 SSH 私密隧道。仅监听目标机本地端口，随中心启动和重连。撤销接入时清理中心密钥。"}
         @if local{
-            div.warn{"此地址在新服务器上指向新服务器自己。两种安装方式都需要先从新服务器建立到中心的私密隧道，并持续保持连接。隧道断开后 Agent 会离线。"}
-            details{summary{"建立和验证私密隧道"}p{"在新服务器另一个终端运行，替换中心的 SSH 用户名和 IP，通过可信控制台核对中心 SSH 指纹。保持窗口打开，无需开放公网接入端口。"}
+            p.muted{"此地址指向新服务器自己。全自动安装会检查并按需建隧道。选择一条命令安装时，需要自行保持隧道连接。"}
+            details{summary{"一条命令安装 · 建立和验证私密隧道"}p{"在新服务器另一个终端运行，替换中心的 SSH 用户名和 IP，通过可信控制台核对中心 SSH 指纹。保持窗口打开，无需开放公网接入端口。"}
                 pre{("ssh -NT -o ExitOnForwardFailure=yes -L ".to_owned()+address+":"+address+" 用户名@中心IP")}
                 @if let Some(cert) = certificate.and_then(|value| B64.decode(value).ok()) {
                     p{"在新服务器另一个终端检查隧道。输出首列应与下方中心 TLS 证书的 SHA256 一致。没有输出或不一致时请停止，检查转发目标。"}
@@ -327,7 +347,7 @@ pub(crate) fn form(address: &str, certificate: Option<&str>) -> Html {
             form.stack id="enroll" autocomplete="off" method="post" action="/fleet/add" data-demo=(demo){
                 label{"主机名称" input name="name" maxlength="128" placeholder="选填，默认使用 IP 地址";}
                 div id="ssh"{
-                    p{"使用 root 或免密 sudo 账号。可先读取指纹再填写密码或私钥，凭据仅用于本次连接，不会保存。"}
+                    p{"使用 root 或免密 sudo 账号。填写地址和端口后自动读取 SSH 指纹。登录凭据仅用于本次安装，不会保存。"}
                     div.stack{
                         label{"新服务器 IP" input name="host" required placeholder="例如 10.0.0.8";}
                         label{"SSH 端口" input name="port" type="number" min="1" max="65535" required value="22";}

@@ -16,7 +16,20 @@ try:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # Exact DER pin checked before sending any secret.
-    with socket.create_connection((host.strip("[]"), int(port)), 12) as raw, ctx.wrap_socket(raw) as tls:
+    tunneled = config.get("tunneled", False)
+    if tunneled:
+        import time
+        for attempt in range(35):
+            try:
+                conn = socket.create_connection(("127.0.0.1", int(port)), 12)
+                break
+            except ConnectionRefusedError:
+                if attempt == 34:
+                    raise
+                time.sleep(1)
+    else:
+        conn = socket.create_connection((host.strip("[]"), int(port)), 12)
+    with conn as raw, ctx.wrap_socket(raw) as tls:
         if hashlib.sha256(tls.getpeercert(True)).hexdigest() != config["pin"]:
             stop("中心证书不匹配，未发送授权。请检查隧道目标和中心身份。", 27)
         stage = 28
@@ -31,6 +44,10 @@ try:
             tls.sendall(len(data).to_bytes(4,"big")+data)
             package = read()
             stage = 24
+            if tunneled:
+                # Only this Agent's dial address changes. The center identity,
+                # epoch, certificate and the address for all other nodes stay put.
+                package["ticket"]["tunnel_port"] = int(port)
             exec(package["installer"])
 except (OSError, ValueError, KeyError):
     stop({26:"无法连接中心或建立 TLS，请检查新主机到中心的地址、端口和私密隧道。",

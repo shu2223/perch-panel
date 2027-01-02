@@ -169,7 +169,7 @@ fn bootstrap(shared: &Shared, code: &str, native: bool) -> Result<Value> {
         let code = random();
         s.permits.insert(digest(&code), permit);
         Ok(
-            json!({"ticket":Invitation{leader:s.leader.clone(), epoch:s.epoch, code},
+            json!({"ticket":Invitation{leader:s.leader.clone(), tunnel_port:None, epoch:s.epoch, code},
             "native":native,"level":level,"version":env!("CARGO_PKG_VERSION"),
             "installer":include_str!("../../deploy/enroll-install.py"),
             "helper":include_str!("../../deploy/agent-access.py"),
@@ -185,11 +185,24 @@ async fn server(socket: TcpStream, tls: TlsAcceptor, shared: Shared) -> Result<(
     let first: Value = read(&mut stream, 16384).await?;
     if let Some(code) = first["bootstrap"].as_str() {
         let native = cfg!(target_os = "linux") && first["arch"] == std::env::consts::ARCH;
-        let manifest = bootstrap(&shared, code, native)?;
+        let mut manifest = bootstrap(&shared, code, native)?;
+        let mut binary = None;
+        if !native && cfg!(target_os = "linux") {
+            let arch = first["arch"].as_str().unwrap_or_default().to_owned();
+            if let Some(file) =
+                tokio::task::spawn_blocking(move || update::enrollment_binary(&arch)).await??
+            {
+                binary = Some(tokio::fs::File::from_std(file));
+                manifest["native"] = json!(true);
+            }
+        }
         write(&mut stream, &manifest).await?;
-        if native {
+        if native || binary.is_some() {
             timeout(Duration::from_secs(180), async {
-                let mut exe = tokio::fs::File::open("/proc/self/exe").await?;
+                let mut exe = match binary {
+                    Some(file) => file,
+                    None => tokio::fs::File::open("/proc/self/exe").await?,
+                };
                 stream.write_u64(exe.metadata().await?.len()).await?;
                 tokio::io::copy(&mut exe, &mut stream).await?;
                 stream.flush().await
@@ -381,7 +394,15 @@ async fn connect(shared: &Shared, app: &App, ep: &Endpoint) -> Result<()> {
             .with_root_certificates(roots)
             .with_no_client_auth(),
     ));
-    let socket = timeout(Duration::from_secs(4), TcpStream::connect(&ep.address)).await??;
+    let address = {
+        let db = shared.lock().unwrap();
+        db.state
+            .tunnel_port
+            .filter(|_| &db.state.leader == ep)
+            .map(|port| format!("127.0.0.1:{port}"))
+            .unwrap_or_else(|| ep.address.clone())
+    };
+    let socket = timeout(Duration::from_secs(4), TcpStream::connect(address)).await??;
     socket.set_nodelay(true)?;
     let mut stream = timeout(WAIT, tls.connect("perch.internal".try_into()?, socket)).await??;
     let challenge: String = read(&mut stream, 128).await?;
@@ -487,6 +508,9 @@ async fn connect(shared: &Shared, app: &App, ep: &Endpoint) -> Result<()> {
                 || s.epoch != a.epoch
             {
                 db.change(|s| {
+                    if s.leader != *ep {
+                        s.tunnel_port = None;
+                    }
                     s.leader = ep.clone();
                     s.epoch = a.epoch;
                     s.transfer = None;

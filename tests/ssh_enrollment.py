@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import os
 import pathlib
 import runpy
 import subprocess
@@ -46,6 +47,35 @@ def invoke(lines, **fields):
 
 
 class Pairing(unittest.TestCase):
+    def test_direct_endpoint_or_bad_certificate_never_creates_a_tunnel(self):
+        line, fingerprint = host_key("ed25519", 256)
+        for status in (0, 23, 27, 28, 255):
+            calls = []
+            def run(args, **kwargs):
+                if args[0] == "/usr/bin/ssh-keyscan":
+                    return subprocess.CompletedProcess(args, 0, stdout=line)
+                if args[0] == "/usr/bin/ssh-keygen":
+                    return REAL_RUN(["ssh-keygen", *args[1:]], **kwargs)
+                self.assertEqual(args[0], "/usr/bin/ssh")
+                self.assertNotIn("login-secret", str(args))
+                self.assertNotIn("login-secret", str(kwargs["env"]))
+                calls.append(kwargs["input"])
+                return subprocess.CompletedProcess(args, status)
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = pathlib.Path(tmp)/"tunnels"
+                request = dict(op="install", host="192.0.2.1", port="22", user="root",
+                               auth="key", secret="login-secret", payload="single-use",
+                               fingerprint=fingerprint, launcher="setup", tunnel=str(folder),
+                               job="a"*64)
+                helper = runpy.run_path(str(HELPER))
+                with patch("subprocess.run", run), patch.dict(helper["main"].__globals__, {"memory": lambda *args: "/fd"}), \
+                        patch("os.pipe2", lambda flags: os.pipe(), create=True), patch("os.O_NONBLOCK", 0, create=True), \
+                        self.assertRaises(SystemExit) as result:
+                    helper["main"](request)
+                self.assertEqual(result.exception.code, status)
+                self.assertEqual(calls, [b"single-use\n"])
+                self.assertFalse(folder.exists())
+
     def test_connection_or_pin_failure_before_authorization(self):
         config = {"address": "127.0.0.1:9443", "pin": "wrong", "code": "unused"}
         payload = base64.b64encode(json.dumps(config).encode()).decode()

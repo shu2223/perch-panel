@@ -39,6 +39,35 @@ fn source() -> Result<PathBuf> {
         env::var_os("PERCH_FLEET_RELEASES").context("中心未配置发布目录")?,
     ))
 }
+
+// An offline deployment can include a signed, same-version companion for
+// another CPU. Only a fixed platform allowlist may select a local file.
+pub(super) fn enrollment_binary(arch: &str) -> Result<Option<fs::File>> {
+    let platform = match arch {
+        "aarch64" => "linux-aarch64",
+        "x86_64" => "linux-x86_64",
+        _ => return Ok(None),
+    };
+    let dir = root()?.join(format!("enroll-{}", feed::number(feed::VERSION)?));
+    let doc = dir.join(format!("{platform}.json"));
+    if !doc.try_exists()? {
+        return Ok(None);
+    }
+    let r = Release::parse(&fs::read_to_string(doc)?)?;
+    ensure!(
+        r.platform == platform && r.version.as_deref() == Some(feed::VERSION),
+        "安装包版本或架构不符"
+    );
+    let mut file = fs::File::open(dir.join(&r.sha256))?;
+    let mut hash = Sha256::new();
+    let n = std::io::copy(&mut Read::by_ref(&mut file).take(r.bytes + 1), &mut hash)?;
+    ensure!(
+        n == r.bytes && format!("{:x}", hash.finalize()) == r.sha256,
+        "安装包校验失败"
+    );
+    std::io::Seek::rewind(&mut file)?;
+    Ok(Some(file))
+}
 pub(super) fn platform() -> String {
     format!("{}-{}", env::consts::OS, env::consts::ARCH)
 }

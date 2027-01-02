@@ -323,6 +323,7 @@ fn enrollment(all: &[Value]) -> Html {
                     strong{(text(n,"name"))" · 当前 "(grant(n))}code{(text(n,"id"))}
                     input type="hidden" name="id" value=(text(n,"id"));
                     (agent_access(n))
+                    @if n["tunnel"] == true {p{"自动 SSH 隧道 · 随中心启动。离线时请检查 SSH 端口、主机指纹和专用账号 perch-tunnel。"}}
                     label{"中心上限"(levels(text(n,"policy")))}
                     (confirm("已核对主机和本次变更的影响"))
                     div.buttons{button.control name="op" value="policy"{"保存上限"}}
@@ -331,6 +332,7 @@ fn enrollment(all: &[Value]) -> Html {
                     summary{"撤销接入 · "(text(n,"name"))}
                     form.stack method="post" action="/fleet/action"{
                         p.warn{"撤销后立即停止管理和监控同步。远端业务继续运行，历史数据按保留策略清理。仅排查掉线时请勿撤销。"}
+                        @if n["tunnel"] == true {p.warn{"同时停止自动隧道并删除中心专用私钥。在线时尝试清空对应公钥。离线时需在目标机复查 /var/lib/perch-tunnel/.ssh/authorized_keys。保留受限账号和 Agent。"}}
                         code{(text(n,"id"))}
                         input type="hidden" name="id" value=(text(n,"id"));
                         input type="hidden" name="pending" value="false";
