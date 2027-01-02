@@ -142,6 +142,21 @@ def exercise(center, agent):
     change("stop")
     change("download", 409)
     assert subprocess.run(["systemctl", "is-enabled", "--quiet", UNIT]).returncode != 0
+    if os.getenv("PERCH_VM_PENDING_NETWORK"):
+        # Only a known template may migrate, and only on an explicit start.
+        unit = Path("/etc/systemd/system", UNIT)
+        current = unit.read_text()
+        legacy = current.replace(
+            "After=network.target",
+            "Wants=network-online.target\nAfter=network-online.target",
+        )
+        assert current != legacy
+        unit.write_text(legacy + "# external change\n")
+        change("start", 409)
+        assert unit.read_text().endswith("# external change\n")
+        unit.write_text(legacy)
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+
     # A failed start must not arm autostart on the next boot.
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
@@ -149,6 +164,9 @@ def exercise(center, agent):
         change("start", 409)
     assert subprocess.run(["systemctl", "is-enabled", "--quiet", UNIT]).returncode != 0
     change("start")
+    if os.getenv("PERCH_VM_PENDING_NETWORK"):
+        assert unit.read_text() == current
+        print("LEGACY-UNIT-PASS", flush=True)
     assert data == change("download", 200)
     change("stop")
     request(PATH + "/delete", f"id={node}&confirm=yes", 303)

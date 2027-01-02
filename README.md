@@ -103,7 +103,7 @@ flowchart LR
 
 ## 使用文档
 
-从「主机概览 → VPN 节点」[一键部署 AeroP 3.1 网关](docs/AeroP31.md)。可选择全局或分流，下载客户端配置或显示配对二维码。v0.28.1 支持在完全管理的 Ubuntu 主机上原生部署，无需 Docker。也可选择 Docker 容器。两种方式都需要 TUN、nftables 内核支持及可用的 TCP、UDP 端口，默认 42000。Aero 客户端扫码导入待对接。
+从「主机概览 → VPN 节点」[一键部署 AeroP 3.1 网关](docs/AeroP31.md)。可选择全局或分流，下载客户端配置或显示配对二维码。v0.28.2 支持在完全管理的 Ubuntu 主机上原生部署，无需 Docker。也可选择 Docker 容器。两种方式都需要 TUN、nftables 内核支持及可用的 TCP、UDP 端口，默认 42000。Aero 客户端扫码导入待对接。
 
 | 目标 | 入口 |
 | --- | --- |

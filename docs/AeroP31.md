@@ -2,9 +2,9 @@
 
 在「主机概览 → VPN 节点」操作，或搜索 P3.1。每台主机提供一个网关，服务一对身份。Perch 使用 [AeroP v3.1.0](https://github.com/shu2223/AeroP/releases/tag/v3.1.0) 的用户态实现。中心和 Agent 都需要支持 P3.1。演示模式只模拟操作，配置不能联网。
 
-## 在 v0.28.1 中选择部署方式
+## 在 v0.28.2 中选择部署方式
 
-新装的独立 Ubuntu VPS 建议选「原生部署」。请将中心和目标 Agent 都更新到 v0.28.1，升级本身不创建网关。打开页面会检查运行环境。没有 Docker 也可打开原生向导。检测到已有节点时只显示该节点，不会迁移密钥。Docker 接口异常且无法排除已有节点时，请先复查原有部署。
+新装的独立 Ubuntu VPS 建议选「原生部署」。请将中心和目标 Agent 都更新到 v0.28.2，升级本身不创建网关。打开页面会检查运行环境。没有 Docker 也可打开原生向导。检测到已有节点时只显示该节点，不会迁移密钥。Docker 接口异常且无法排除已有节点时，请先复查原有部署。
 
 | 条件 | 原生部署 | Docker 容器 |
 | --- | --- | --- |
@@ -69,6 +69,14 @@ Windows 需启用允许本地规则的防火墙，核对 Wintun DLL 来源和签
 - 私钥泄漏或需要换端口时，停用节点、确认永久移除、重新部署并重新配对。移除无法恢复密钥，保留镜像和外部防火墙规则。请自行收回不再需要的放行规则并处置旧配置。
 - 客户端异常退出后，参照上游 VPN 指南核查本次创建的规则和 DNS 备份。避免清空整机防火墙。
 
+## 原生部署提示启动失败
+
+v0.28.2 修复了部分 VPS 已有 IPv4 出口，但系统仍在等待其他网卡就绪，导致部署超时的问题。新建服务按本机 IPv4 路由选择出口，不要求 network-online.target 已完成。路由检查不会向探测地址发送数据，也无法验证公网端口。
+
+1. 先核对管理中心和目标 Agent 的版本。若旧任务显示「已清理本次节点」，刷新「VPN 节点」确认没有已有节点，再用新版重新部署。已安装的系统依赖会保留。
+2. 如果提示缺少 IPv4 出口，在目标主机用 `ip -4 route get 1.1.1.1` 确认路由和源地址。启动等待超时时可用 `systemctl list-jobs` 查看排队任务。服务退出或未监听时核对任务时间及 `journalctl -u perch-aerop31.service`，检查端口占用。无需停用系统的网络等待服务。
+3. 若提示清理未确认，请先检查服务、开机自启和节点目录状态，避免重复部署。升级面板本身不会重启已有网关或更换密钥。经你手动启动或重启时，Perch 会更新未修改的 v0.28.0、v0.28.1 原生服务文件，保留原网关程序及身份。外部改动的服务文件不会被覆盖。
+
 ## 在一次性虚拟机中验收
 
 仅在专门的全新 Ubuntu 测试虚拟机内以 root 运行。测试会安装缺失包、写入 systemd 服务、创建身份并操作网络。不要在管理中心或业务主机上运行。建议验收后丢弃虚拟机快照。
@@ -76,3 +84,5 @@ Windows 需启用允许本地规则的防火墙，核对 Wintun DLL 来源和签
 1. 将本版 Linux 程序和 `tests/fleet.py`、`tests/native_vpn.py` 放入虚拟机。确认无 Docker 和既有网关。运行 `PERCH_DISPOSABLE_VM=1 python3 tests/native_vpn.py /path/to/perch-panel`。测试建立临时中心和 Agent，经网页预览及确认后部署，核对 ZIP、二维码、文件变化、端口冲突、启停、重启、自启和删除。
 2. 若要一并检查真实隧道，准备独立的 AeroP 3.1 Linux 客户端，并把 `tests/native_vpn_net.sh`、`tests/native_vpn_client.sh` 放到同一测试目录。先运行 `PERCH_DISPOSABLE_VM=1 bash tests/native_vpn_net.sh`，再为上一步的 Python 命令增加环境变量 `PERCH_VM_TEST_CLIENT=/path/to/aerop3`。虚拟机需事先具有 iproute2 及网络命名空间支持。
 3. 网络测试在虚拟机内分别模拟客户端与出口。它检查流量经 ap30 进入隧道、接收端观察到地址转换、网页收到隧道状态、断开后网关恢复等待。上述结果不能代替外部客户端对云安全组、DNS、HTTPS 与真实出口的验收。
+4. 验证网络等待回归时，请提前安装 iproute2 和 nftables，把 `tests/native_vpn_wait.sh` 与上述脚本放在一起。在一次性 QEMU 虚拟机中用 `PERCH_DISPOSABLE_VM=1 bash tests/native_vpn_wait.sh /path/to/perch-panel` 代替第一步的部署测试。脚本临时阻塞 network-online.target，验证路由可用时仍能部署、启停、兼容旧服务并保留身份。可与第二步的客户端测试合用。
+5. 运行 `PERCH_DISPOSABLE_VM=1 python3 tests/native_vpn_failure.py src/vpn/native.py`，使用无效的测试网关验证进程退出提示和清理。仅在没有节点的一次性 QEMU 虚拟机中执行。

@@ -106,7 +106,7 @@ pub(super) async fn deploy(
 ) -> Result<String, String> {
     job.step("复核 systemd、TUN、网络与端口，按需安装 iproute2 和 nftables");
     call("prepare", json!({"port":port})).await?;
-    job.step("保存独立身份，启用 systemd 服务，核实网关监听");
+    job.step("保存独立身份，按 IPv4 路由启动网关，确认监听后启用自启");
     let v = call(
         "deploy",
         json!({"host":host,"port":port,"server":pair.server,"client":pair.client}),

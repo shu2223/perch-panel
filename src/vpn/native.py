@@ -26,8 +26,7 @@ CONFLICT = "检测到同名服务、文件或外部修改，已停止操作。�
 BUSY = "发现 ap31、隧道路由或未清理的转发状态。请检查其他 VPN、/run/aerop3_link_ap31 与 nftables，避免覆盖。"
 SERVICE = """[Unit]
 Description=Perch AeroP 3.1 VPN gateway
-Wants=network-online.target
-After=network-online.target
+After=network.target
 StartLimitIntervalSec=60
 StartLimitBurst=4
 
@@ -53,6 +52,13 @@ Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [Install]
 WantedBy=multi-user.target
 """
+
+
+# Keep the exact 0.28.0/1 template manageable without trusting arbitrary edits.
+LEGACY_SERVICE = SERVICE.replace(
+    "After=network.target",
+    "Wants=network-online.target\nAfter=network-online.target",
+)
 
 
 class Refused(Exception):
@@ -93,7 +99,7 @@ def inspect_unit():
     result = system(
         "show",
         NAME,
-        "--property=LoadState,FragmentPath,DropInPaths,ActiveState,MainPID,UnitFileState",
+        "--property=LoadState,FragmentPath,DropInPaths,ActiveState,MainPID,UnitFileState,Result",
     )
     return dict(row.split("=", 1) for row in result.stdout.splitlines() if "=" in row)
 
@@ -230,7 +236,7 @@ def owned():
     s = ROOT.lstat()
     require(stat.S_ISDIR(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o077)
     private_file(UNIT)
-    require(UNIT.read_text() == SERVICE)
+    require(UNIT.read_text() in (SERVICE, LEGACY_SERVICE))
     require(set(os.listdir(ROOT)) == {*FILES, "gateway", "client.json", "node.json"})
     for path in ROOT.iterdir():
         private_file(path)
@@ -254,7 +260,9 @@ def status():
     pid = int(info["MainPID"])
     active = info["ActiveState"] not in ("inactive", "failed")
     connected = listening = False
-    if pid and active:
+    # Before Type=exec completes, MainPID can still point to systemd's
+    # launcher. Never treat it as the gateway or inspect its sockets.
+    if pid and info["ActiveState"] == "active":
         proc = Path("/proc") / str(pid)
         try:
             require((proc / "exe").samefile(ROOT / "gateway"))
@@ -290,6 +298,7 @@ def status():
         active=active,
         enabled=system("is-enabled", NAME, check=False).stdout.strip() == "enabled",
         failed=info["ActiveState"] == "failed",
+        exited=info.get("Result") in ("exit-code", "signal", "core-dump"),
         ready=connected or listening,
         connected=connected,
     )
@@ -310,30 +319,92 @@ def verify_files():
     )
 
 
-def start():
+def refresh_unit():
+    try:
+        system("daemon-reload", timeout=60)
+    except (Refused, subprocess.TimeoutExpired) as exc:
+        raise Refused("systemd 未能重载服务文件，请检查 systemctl daemon-reload 和系统日志。") from exc
+
+
+def update_stopped_unit():
+    # Only an explicit start/restart may update an unmodified legacy unit.
+    if UNIT.read_text() != LEGACY_SERVICE:
+        return
+    with tempfile.TemporaryDirectory(dir=UNIT.parent, prefix=".perch-vpn-") as tmp:
+        candidate = Path(tmp) / NAME
+        candidate.write_text(SERVICE)
+        _, info = owned()
+        require(info["ActiveState"] in ("inactive", "failed"))
+        require(UNIT.read_text() == LEGACY_SERVICE)
+        candidate.replace(UNIT)
+    refresh_unit()
+
+
+def reason(exc):
+    # Refused only contains our own messages. Never expose raw command output.
+    if isinstance(exc, Refused):
+        return str(exc)
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "查询 systemd 或网络状态超时，请检查 systemctl list-jobs。"
+    return "无法核实服务状态，请检查 systemd 日志和节点文件权限。"
+
+
+def activate():
+    try:
+        system("start", NAME, timeout=40)
+    except subprocess.TimeoutExpired as exc:
+        raise Refused(
+            "systemd 启动等待超过 40 秒，请用 systemctl list-jobs 检查排队的服务和网络依赖。"
+        ) from exc
+    except Refused as exc:
+        raise Refused("systemd 无法启动网关，请检查 journalctl -u " + NAME + "。") from exc
+
+    # RestartSec=5. Allow transient failures to recover without submitting
+    # duplicate jobs. A failed unit has already exhausted its restart budget.
+    deadline = time.monotonic() + 15
+    while True:
+        state = status()
+        if state["ready"]:
+            break
+        expired = time.monotonic() >= deadline
+        if state["failed"] or not state["active"] or (expired and state["exited"]):
+            raise Refused("网关进程已退出，请检查 journalctl -u " + NAME + "。")
+        if expired:
+            raise Refused(
+                "网关在 15 秒内未就绪，请检查 IPv4 出口、端口监听和 journalctl -u "
+                + NAME + "。"
+            )
+        time.sleep(0.5)
+
+    try:
+        system("--no-reload", "enable", NAME)
+    except (Refused, subprocess.TimeoutExpired) as exc:
+        raise Refused("无法设置开机自启，请检查 systemd 服务目录权限。") from exc
+    state = status()
+    require(state["enabled"], "未能确认开机自启，请检查 systemctl is-enabled " + NAME + "。")
+    require(state["ready"], "设置自启后网关不再监听，请检查 journalctl -u " + NAME + "。")
+
+
+def start(new=False):
     meta, _ = owned()
     verify_files()
     require(not requirements(), "请核对系统网络工具 ip、nft 后重试。")
     available(meta["port"])
+    if new:
+        # deploy() owns cleanup, including failures before activation.
+        activate()
+        return
+    update_stopped_unit()
     try:
-        system("start", NAME, timeout=40)
-        for _ in range(20):
-            if status()["ready"]:
-                system("--no-reload", "enable", NAME)
-                require(status()["enabled"], "无法启用开机启动。")
-                return
-            time.sleep(0.25)
-        raise Refused("网关未能监听。")
+        activate()
     except Exception as exc:
         try:
             stop()
         except Exception:
             raise Refused(
-                "启动失败且停用未确认。请立刻检查服务和开机自启状态。"
+                reason(exc) + "停用未确认。请立刻检查服务和开机自启状态。"
             ) from exc
-        raise Refused(
-            "启动失败，已停用并取消自启。请检查 journalctl -u " + NAME + "。"
-        ) from exc
+        raise Refused(reason(exc) + "已停用并取消自启。") from exc
 
 
 def stop():
@@ -394,20 +465,18 @@ def deploy(data, pid):
             ROOT.rmdir()
         raise
     try:
-        system("daemon-reload", timeout=60)
-        start()
+        refresh_unit()
+        start(new=True)
     except Exception as exc:
         try:
             stop()
             remove()
         except Exception:
             raise Refused(
-                "启动失败，清理未确认。请复查服务、节点目录与任务记录，不要重复创建。"
+                reason(exc) + "清理未确认。请复查服务、节点目录与任务记录，不要重复创建。"
             ) from exc
         raise Refused(
-            "启动失败，已清理本次节点，系统依赖保留。请检查 journalctl -u "
-            + NAME
-            + "。"
+            reason(exc) + "已清理本次节点，系统依赖保留。"
         ) from exc
     return meta
 
